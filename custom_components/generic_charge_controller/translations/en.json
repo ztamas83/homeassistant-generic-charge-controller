@@ -51,7 +51,8 @@
       "selected_for_charging": { "name": "Selected for charging" }
     },
     "button": {
-      "start_charging": { "name": "Charge now" }
+      "start_charging": { "name": "Charge now" },
+      "charger_charge_now": { "name": "Charge now" }
     },
     "binary_sensor": {
       "charge_now": { "name": "Charge now" }

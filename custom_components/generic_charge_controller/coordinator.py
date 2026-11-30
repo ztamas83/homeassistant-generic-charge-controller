@@ -259,6 +259,10 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
             if mode != MODE_FAILSAFE:
                 mode = MODE_SCHEDULED_PAUSE
             reasons.append("smart_charging")
+        if smart is not None and smart.is_charge_now(charger_id):
+            reasons.append(
+                "Charge now: smart charging pauses are skipped until the car is unplugged"
+            )
 
         overload, overload_pending_s = self._overload_detectors.setdefault(
             config[CH_HOUSEHOLD], OverloadDetector()

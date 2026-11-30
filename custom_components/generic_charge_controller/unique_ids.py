@@ -30,6 +30,9 @@ def ev_unique_id(ev_id: str, key: str) -> str:
 # Key of the per-charger switch that enables sending limits to the charger
 CONTROL_SWITCH_KEY = "load_balancing_active"
 
+# Key of the per-charger Charge now button
+CHARGE_NOW_BUTTON_KEY = "charge_now"
+
 
 def expected_unique_ids(household_ids, charger_ids, ev_ids=()) -> set[str]:
     """Unique ids of all entities that should exist for the stored configuration."""
@@ -38,7 +41,7 @@ def expected_unique_ids(household_ids, charger_ids, ev_ids=()) -> set[str]:
         *(
             charger_unique_id(c, key)
             for c in charger_ids
-            for key in (*CHARGER_DATA_KEYS, CONTROL_SWITCH_KEY)
+            for key in (*CHARGER_DATA_KEYS, CONTROL_SWITCH_KEY, CHARGE_NOW_BUTTON_KEY)
         ),
         *(ev_unique_id(e, key) for e in ev_ids for key in EV_ENTITY_KEYS),
     }

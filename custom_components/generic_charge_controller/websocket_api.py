@@ -55,6 +55,7 @@ from .const import (
 )
 from .easee.discovery import async_discover_easee_chargers
 from .unique_ids import (
+    CHARGE_NOW_BUTTON_KEY,
     CHARGER_DATA_KEYS,
     CONTROL_SWITCH_KEY,
     charger_unique_id,
@@ -506,7 +507,7 @@ def websocket_get_entities(
     """Return entity ids of the sensors per household and charger.
 
     Values are keyed like the coordinator data (e.g. "target_current_P1", "mode",
-    "L1"), plus "control_switch" per charger. Unregistered entities are left out.
+    "L1"), plus "control_switch" and "charge_now_button" per charger. Unregistered entities are left out.
     """
     store = _get_store(hass)
     ent_reg = er.async_get(hass)
@@ -533,6 +534,10 @@ def websocket_get_entities(
                     **lookup(
                         {"control_switch": charger_unique_id(charger_id, CONTROL_SWITCH_KEY)},
                         domain="switch",
+                    ),
+                    **lookup(
+                        {"charge_now_button": charger_unique_id(charger_id, CHARGE_NOW_BUTTON_KEY)},
+                        domain="button",
                     ),
                 }
                 for charger_id in store.get_chargers()

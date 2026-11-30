@@ -168,6 +168,7 @@ Verify:
 1. Fail-safe target when meter data is missing: 0 A (pause). Decided 2026-10-10.
 2. Old store data is discarded in step 1 (store v2). Decided 2026-10-10.
 3. `HistoryStore` is deleted (step 6); statistics will use the HA recorder. Decided 2026-10-10.
+4. Smart charging fails closed: a connected charger is paused while its selected EV has no plan (waiting for prices, no price source, target reached, no EV selected), unless smart charging or control charger is off for the EV. A per-charger "Charge now" button overrides the pause until unplug. Decided 2026-11-30.
 
 ## Notes for later steps
 
@@ -192,3 +193,4 @@ Verify:
 - 2026-10-11: Step 5 implemented. Settings for safety margin, ramp-up speed and stale timeout (validated, defaults, reload on save, Settings tab with helper texts). Charger detail: live status card (switch state with Start/Stop, mode and reasons, per phase household load, charger current and target, fuse, margin, update interval, last sent limits) and a hint when the Easee `circuit_current` entity is disabled (discovery reports disabled entities). Charger cards show whether limits are sent. WS `entities` includes the switch. 118 tests pass.
 - 2026-10-11: Charger configuration card is collapsible (header toggles, summary when collapsed); collapsed when configured, expanded when not, collapses after saving.
 - 2026-10-11: Step 6 implemented. Removed unused modules (`exceptions.py`, `models/`, `utils/history_store.py`), constants, old config flow code, RoomMind types, unused panel styles and element loading, unused npm dependency. Config flow only confirms (single config entry via manifest), translations in `translations/en.json`. Manifest: name, dependencies `frontend`/`http`/`websocket_api`, version 0.2.0, issue tracker. `make deploy` replaces the remote folder via a temporary folder (removed files disappear), `make build` uses `npm ci`. README rewritten, `.env.example` added, `hacs.json` minimum HA 2026.10.0. 120 tests pass.
+- 2026-11-30: Smart charging fails closed (no plan -> charger paused, e.g. plug-in before tomorrow's prices exist). Charger button `charge_now` overrides pauses until unplug (persisted, cleared on first disconnected tick after restart). `paused_loaded` is set after the first plan. 266 tests pass.
