@@ -158,6 +158,39 @@ Decisions:
 Verify:
 - Unit tests; HA test with Nord Pool and a real charger.
 
+### Step 9: Dashboard redesign (charger-centric)
+Status: [ ] proposed 2026-11-30, not started
+
+Today the dashboard (`frontend/src/components/cc-dashboard.ts`) shows only EV cards grouped by household; chargers are missing, so the charger Charge now override is only in the charger detail view.
+
+Proposed layout per household:
+```
+┌ Home ─ L1 12.3 A  L2 9.1 A  L3 15.2 A ─ Fuse 20 A ─ SE3 ──────────────┐
+│ ┌ Garage charger ──────────────────────────────────────────────────┐ │
+│ │ ● Connected · Paused: waiting for tomorrow's prices               │ │
+│ │ 3 × 10 A of 16 A        [Load balancing ●]  [Charge without plan]  │ │
+│ │ Car on charger:  ( Tesla )( Leaf )( Guest )                       │ │
+│ │ ┌ Tesla ──────────────────────────────────────────────────────┐  │ │
+│ │ │ 42 % → 80 %  · 19 kWh · ~11 kW · ready by 07:00              │  │ │
+│ │ │ price/plan timeline   next 02:00-04:00 · 12.40 SEK          │  │ │
+│ │ │ [Smart charging ●]   target slider 80 %                      │  │ │
+│ │ └──────────────────────────────────────────────────────────────┘  │ │
+│ └───────────────────────────────────────────────────────────────────┘ │
+│  Other EVs (not on a charger): Leaf 65 % · not selected                │
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+Items:
+1. Charger card per charger: connected state, mode, plain-language reason (waiting for prices, target reached, planned block until HH:MM, Charge now active until unplugged), phase currents vs max, Load balancing switch.
+2. Charge without plan button on the charger card (the charger Charge now override, renamed). Shows "Active until unplugged" when on. Optional: a cancel action (needs a backend clear method).
+3. Car picker per charger (segmented: each linked EV + Guest), replacing the per-EV Selected for charging toggle. Guest = deselect all EVs + Charge without plan.
+4. Selected EV nested in its charger card: SOC → target, energy, power, ready-by, existing price/plan timeline, Smart charging toggle, inline target slider. Non-selected EVs as compact rows.
+5. Per-EV Charge now button: remove or relabel "Smart charging off" (it disables smart charging permanently, unlike the charger override).
+6. Waiting-for-prices hint: when tomorrow's prices are usually published (Nord Pool ~13:00 CET).
+
+Suggested order: A = items 1, 2, 6; B = items 3, 5; C = item 4.
+Open question: also rename the charger button entity to "Charge without plan"?
+
 ### Later
 - Multiple chargers per household with fair sharing
 - Solar charging
