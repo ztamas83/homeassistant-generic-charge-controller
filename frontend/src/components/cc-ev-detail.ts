@@ -269,6 +269,11 @@ export class CcEvDetail extends LitElement {
       gap: 8px 24px;
     }
 
+    cc-ev-hourly-power {
+      display: block;
+      max-width: 640px;
+    }
+
     .stat {
       display: flex;
       flex-direction: column;
