@@ -395,7 +395,7 @@ export class ChargeControllerPanel extends LitElement {
       return html`<p>EV not found.</p>`;
     }
     return html`
-      <div class="detail-view">
+      <div class="detail-view ev-detail-view">
         <cc-ev-detail
           .hass=${this.hass}
           .ev=${ev}
@@ -694,6 +694,10 @@ export class ChargeControllerPanel extends LitElement {
       gap: 16px;
       max-width: 600px;
       margin: 0 auto;
+    }
+
+    .detail-view.ev-detail-view {
+      max-width: none;
     }
 
     .group + .group {
