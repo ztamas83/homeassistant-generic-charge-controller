@@ -44,6 +44,7 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .control import LimitSender, OverloadDetector, PauseController
+from .log_utils import charger_label, plug_sessions, with_session
 from .loadbalancer.balancer import BalancerConfig, PhaseLoad, SafeLoadBalancer
 from .readings import read_current_a
 
@@ -81,6 +82,69 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
         self._recheck_cancel: CALLBACK_TYPE | None = None
         self._recheck_at: datetime | None = None
         self._pausers: dict[str, PauseController] = {}
+        # Last seen values per charger, for logging transitions only
+        self._seen: dict[str, dict[str, Any]] = {}
+        self._sessions = plug_sessions(hass)
+
+    def _label(self, charger_id: str) -> str:
+        """Charger name and id, plus the plug session id while a car is connected."""
+        return with_session(
+            charger_label(self.hass, charger_id), self._sessions.get(charger_id)
+        )
+
+    def _track_connection(self, charger_id: str, charger: Any) -> None:
+        """Log car connect/disconnect and charging start/stop; manage the plug session id."""
+        seen = self._seen.setdefault(charger_id, {})
+        status = charger.status()
+        connected = charger.is_connected()
+        charging = charger.is_charging()
+        old_status = seen.get("status")
+        old_connected = seen.get("connected")
+        old_charging = seen.get("charging")
+        seen.update(status=status, connected=connected, charging=charging)
+
+        if connected and not old_connected:
+            self._sessions.start(charger_id)
+            _LOGGER.info(
+                "%s: car connected status=%s -> %s",
+                self._label(charger_id),
+                old_status or "unknown",
+                status,
+            )
+        elif old_connected and not connected:
+            _LOGGER.info(
+                "%s: car disconnected status=%s -> %s",
+                self._label(charger_id),
+                old_status,
+                status,
+            )
+            seen["session_ending"] = True
+        if charging and not old_charging:
+            _LOGGER.info("%s: charging started", self._label(charger_id))
+        elif old_charging and not charging:
+            _LOGGER.info("%s: charging stopped status=%s", self._label(charger_id), status)
+
+    def _track_safety(
+        self, charger_id: str, failsafe: bool, reasons: list[str], overload: bool
+    ) -> None:
+        """Log failsafe and sustained overload transitions."""
+        seen = self._seen.setdefault(charger_id, {})
+        if failsafe and not seen.get("failsafe"):
+            _LOGGER.warning(
+                "%s: failsafe entered reasons=%s", self._label(charger_id), "; ".join(reasons)
+            )
+        elif seen.get("failsafe") and not failsafe:
+            _LOGGER.info("%s: failsafe left", self._label(charger_id))
+        if overload and not seen.get("overload"):
+            _LOGGER.warning(
+                "%s: sustained overload detected, household above %s of the fuse for more than %s s",
+                self._label(charger_id),
+                f"{OVERLOAD_FACTOR:.0%}",
+                OVERLOAD_DURATION_S,
+            )
+        elif seen.get("overload") and not overload:
+            _LOGGER.info("%s: overload cleared", self._label(charger_id))
+        seen.update(failsafe=failsafe, overload=overload)
 
     def _charger_update_interval(self) -> timedelta:
         return timedelta(seconds=self._settings[SETTING_CHARGER_UPDATE_INTERVAL])
@@ -150,6 +214,10 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
 
     def restore_active(self, charger_id: str, active: bool) -> None:
         """Set the active flag from restored state, without touching the charger."""
+        if active:
+            _LOGGER.info(
+                "%s: load balancing active restored on", self._label(charger_id)
+            )
         self._active[charger_id] = active
 
     async def async_set_active(self, charger_id: str, active: bool) -> None:
@@ -157,6 +225,12 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
 
         Stopping sets the charger back to its circuit rated current.
         """
+        if active != self._active.get(charger_id, False):
+            _LOGGER.info(
+                "%s: load balancing active switched %s",
+                self._label(charger_id),
+                "on" if active else "off",
+            )
         self._active[charger_id] = active
         if not active:
             self._senders.pop(charger_id, None)
@@ -222,6 +296,7 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
         charger = create_charger(
             self.hass, charger_id, config, stale_after=self.stale_after, now=now
         )
+        self._track_connection(charger_id, charger)
         phase_map: dict[str, str] = config[CH_PHASE_MAP]  # household phase -> charger phase
         charger_currents = charger.phase_currents()
 
@@ -275,13 +350,17 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
         elif overload_pending_s is not None:
             self._schedule_recheck(overload_pending_s + 0.5, now)
 
+        self._track_safety(charger_id, result.failsafe, list(result.reasons), overload)
+
         active = self.is_active(charger_id)
         if active:
             if charger.is_connected():
                 sender = self._senders.get(charger_id)
                 if sender is None:
                     sender = self._senders[charger_id] = LimitSender(
-                        self._started_at, self._charger_update_interval()
+                        self._started_at,
+                        self._charger_update_interval(),
+                        lambda cid=charger_id: self._label(cid),
                     )
                 pending, send_reasons = await sender.async_apply(
                     charger,
@@ -302,6 +381,7 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
                 pauser = self._pausers[charger_id] = PauseController(
                     smart.is_paused(charger_id),
                     lambda paused, cid=charger_id: smart.set_paused(cid, paused),
+                    lambda cid=charger_id: self._label(cid),
                 )
             if (
                 due := await pauser.async_apply(
@@ -315,6 +395,10 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
 
         if smart is not None:
             smart.feed_learning(charger_id, now, mode, charger.is_connected())
+
+        seen = self._seen[charger_id]
+        if seen.pop("session_ending", False):
+            self._sessions.end(charger_id)  # after the EV events of the disconnect tick
 
         sender = self._senders.get(charger_id)
         return {

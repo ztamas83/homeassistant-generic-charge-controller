@@ -1249,3 +1249,84 @@ async def test_charger_charge_now_button_registered(hass, start, easee_device):
         "button", DOMAIN, charger_unique_id(easee_device.id, CHARGE_NOW_BUTTON_KEY)
     )
     assert entity_id == CHARGER_BUTTON
+
+
+# Logging
+
+import logging  # noqa: E402
+
+PKG = "custom_components.generic_charge_controller"
+
+
+def log_lines(caplog, text):
+    return [r.getMessage() for r in caplog.records if text in r.getMessage()]
+
+
+async def test_log_car_connect_disconnect_with_session(hass, start, easee_device, caplog):
+    caplog.set_level(logging.INFO, PKG)
+    await start()
+    coordinator = hass.data[DOMAIN]["coordinator"]
+    set_easee_states(hass, status="disconnected")
+    await coordinator.async_refresh()
+    caplog.clear()
+
+    set_easee_states(hass, status="awaiting_start")
+    await coordinator.async_refresh()
+    (connected,) = log_lines(caplog, "car connected")
+    assert f'Charger "Garage charger" [{easee_device.id}]' in connected
+    assert "status=disconnected -> awaiting_start" in connected
+    session = connected.split("session=")[1].split()[0].rstrip(":")
+    assert len(session) == 8
+    assert any(f"session={session}" in m for m in log_lines(caplog, 'EV "Car" [ev1]'))
+
+    caplog.clear()
+    set_easee_states(hass, status="disconnected")
+    await coordinator.async_refresh()
+    (disconnected,) = log_lines(caplog, "car disconnected")
+    assert f"session={session}" in disconnected
+    assert "session=" not in "".join(log_lines(caplog, "car connected"))
+    assert hass.data[DOMAIN]["plug_sessions"].get(easee_device.id) is None
+
+
+async def test_log_plan_created_and_allowed_change(hass, start, easee_device, caplog):
+    caplog.set_level(logging.INFO, PKG)
+    await start()
+    assert log_lines(caplog, "plan created")  # the first plan, for the default target
+    caplog.clear()
+    await set_number(hass, TARGET_SOC, 20)
+
+    (replaced,) = log_lines(caplog, "plan replaced")
+    assert 'EV "Car" [ev1]' in replaced
+    plan_id = manager(hass).state("ev1").plan.inputs_key[:8]
+    assert f"plan={plan_id}" in replaced
+    assert "blocks=01-15 05:00-06:00" in replaced and "insufficient_time=False" in replaced
+    allowed = log_lines(caplog, "charging allowed")
+    assert any("True -> False" in m and "reason=outside planned block" in m for m in allowed)
+    assert any(f"plan={plan_id}" in m for m in log_lines(caplog, "status "))
+
+
+async def test_log_pause_sent(hass, start, freezer, action_calls, caplog):
+    caplog.set_level(logging.INFO, PKG)
+    await start()
+    await set_number(hass, TARGET_SOC, 20)
+    await lb_on(hass, freezer)
+
+    (sent,) = log_lines(caplog, "smart charging pause sent")
+    assert "reason=outside planned block or no plan" in sent
+    assert f"[{easee_device_id(hass)}]" in sent and "session=" in sent
+
+
+async def test_log_charge_now_set_and_cleared(hass, start, easee_device, caplog):
+    caplog.set_level(logging.INFO, PKG)
+    await _waiting_for_prices(hass, start)
+    m, cid = manager(hass), easee_device.id
+
+    await m.async_charge_now(cid)
+    await hass.async_block_till_done()
+    (set_line,) = log_lines(caplog, "Charge now set")
+    assert f"[{cid}]" in set_line
+
+    tick(m, cid, dt_util.utcnow(), connected=True)
+    tick(m, cid, dt_util.utcnow(), connected=False)
+    (cleared,) = log_lines(caplog, "Charge now cleared")
+    assert "reason=car unplugged" in cleared

@@ -12,6 +12,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from ...const import DOMAIN, EV_DEFAULT_MODEL
+from ...log_utils import ev_label
 from ..models import ChargeEstimate
 from .collector import SampleCollector
 from .model import ChargeRateModel, model_from_dict, MODELS
@@ -71,6 +72,13 @@ class LearningManager:
         """Return (creating if needed) the model of an EV."""
         existing = self._models.get(ev_id)
         if existing is None or (existing.TYPE != model_type and model_type in MODELS):
+            if existing is not None:
+                _LOGGER.info(
+                    "%s: learning model replaced type=%s -> %s, learned samples dropped",
+                    ev_label(self._hass, ev_id),
+                    existing.TYPE,
+                    model_type,
+                )
             existing = MODELS.get(model_type, MODELS[EV_DEFAULT_MODEL])()
             self._models[ev_id] = existing
         return existing
@@ -111,6 +119,7 @@ class LearningManager:
 
     def reset(self, ev_id: str) -> None:
         """Forget everything learned for an EV."""
+        _LOGGER.info("%s: learning reset", ev_label(self._hass, ev_id))
         self._models.pop(ev_id, None)
         self._collectors.pop(ev_id, None)
         self._dirty = True
@@ -141,10 +150,18 @@ class LearningManager:
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Backfill failed for %s: %s", power_entity, err)
             return
+        count = 0
         for row in (result or {}).get(power_entity, []):
             mean = row.get("mean")
             if mean is not None and mean >= 1.0:
                 self._update(ev_id, float(mean), model_type, _row_start(row))
+                count += 1
+        _LOGGER.info(
+            "%s: learning backfill done samples=%s entity=%s",
+            ev_label(self._hass, ev_id),
+            count,
+            power_entity,
+        )
 
     def power_at(
         self,

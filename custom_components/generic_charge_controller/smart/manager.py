@@ -46,6 +46,7 @@ from ..const import (
     STATUS_PLANNED,
     STATUS_WAITING_FOR_PRICES,
 )
+from ..log_utils import charger_label, ev_label, plug_sessions, with_session
 from ..store import ChargeControllerStore
 from .learning.manager import LearningManager
 from .models import ChargeEstimate, ChargePlan, PriceSlot
@@ -122,6 +123,7 @@ class SmartChargingManager:
         self._providers: dict[tuple[str, str], NordPoolPriceProvider] = {}
         self._listeners: list[Callable[[], None]] = []
         self._lock = asyncio.Lock()
+        self._sessions = plug_sessions(hass)
         self._states: dict[str, EvState] = {
             ev_id: EvState(config=config) for ev_id, config in store.get_evs().items()
         }
@@ -144,6 +146,61 @@ class SmartChargingManager:
     def _notify(self) -> None:
         for listener in list(self._listeners):
             listener()
+
+    # Logging
+
+    def _ev_ctx(self, ev_id: str) -> str:
+        """EV label, plus its charger and the plug session id."""
+        st = self._states.get(ev_id)
+        charger_id = (st.config.get(EV_CHARGER_ID) if st else None) or ""
+        label = ev_label(self.hass, ev_id)
+        if charger_id:
+            label = f"{label} {charger_label(self.hass, charger_id)}"
+        return with_session(label, self._sessions.get(charger_id) if charger_id else None)
+
+    def _charger_ctx(self, charger_id: str) -> str:
+        return with_session(charger_label(self.hass, charger_id), self._sessions.get(charger_id))
+
+    def _plan_summary(self, ev_id: str, st: EvState, plan: ChargePlan) -> str:
+        currency = f" {c}" if (c := self.currency(ev_id)) else ""
+        blocks = ",".join(
+            f"{dt_util.as_local(b.start):%m-%d %H:%M}-{dt_util.as_local(b.end):%H:%M}"
+            for b in plan.blocks
+        )
+        deadline = self._deadline(st.config, dt_util.utcnow())
+        deadline_text = f"{dt_util.as_local(deadline):%m-%d %H:%M}" if deadline else "none"
+        return (
+            f"plan={plan.inputs_key[:8]} blocks={blocks} energy_kwh={st.energy_needed_kwh:.1f} "
+            f"cost={plan.cost:.2f}{currency} deadline={deadline_text} "
+            f"insufficient_time={plan.insufficient_time}"
+        )
+
+    def _drop_plan_log(self, ev_id: str, plan: ChargePlan, reason: str) -> None:
+        _LOGGER.info(
+            "%s: plan dropped plan=%s reason=%s", self._ev_ctx(ev_id), plan.inputs_key[:8], reason
+        )
+
+    def _set_status(self, ev_id: str, st: EvState, status: str) -> None:
+        if status != st.status:
+            _LOGGER.info(
+                "%s: status %s -> %s%s",
+                self._ev_ctx(ev_id),
+                st.status,
+                status,
+                f" plan={st.plan.inputs_key[:8]}" if st.plan else "",
+            )
+            st.status = status
+
+    def _set_allowed(self, ev_id: str, st: EvState, allowed: bool | None, reason: str) -> None:
+        if allowed != st.allowed:
+            _LOGGER.info(
+                "%s: charging allowed %s -> %s reason=%s",
+                self._ev_ctx(ev_id),
+                st.allowed,
+                allowed,
+                reason,
+            )
+            st.allowed = allowed
 
     # Setup
 
@@ -249,17 +306,26 @@ class SmartChargingManager:
         if st := self._states.get(ev_id):
             if value:
                 self._mark_dirty(st)  # replan from now with the current inputs
+            if value != st.smart_enabled:
+                _LOGGER.info(
+                    "%s: smart charging switched %s", self._ev_ctx(ev_id), "on" if value else "off"
+                )
             st.smart_enabled = value
             # Pause (on) or release (off) the charger in the same cycle
             await self.async_update(immediate_ev=ev_id)
 
     async def async_set_control_enabled(self, ev_id: str, value: bool) -> None:
         if st := self._states.get(ev_id):
+            if value != st.control_enabled:
+                _LOGGER.info(
+                    "%s: control charger switched %s", self._ev_ctx(ev_id), "on" if value else "off"
+                )
             st.control_enabled = value
             await self.async_update()
 
     async def async_start_charging(self, ev_id: str) -> None:
         """Charge now: smart charging off, which releases the charger at once."""
+        _LOGGER.info("%s: Charge now pressed", self._ev_ctx(ev_id))
         await self.async_set_smart_enabled(ev_id, False)
 
     @staticmethod
@@ -329,8 +395,17 @@ class SmartChargingManager:
         st = self._states.get(ev_id)
         return st is not None and self.ev_for_charger(st.config.get(EV_CHARGER_ID) or "") == ev_id
 
-    def _select(self, charger_id: str, ev_id: str | None) -> None:
+    def _select(self, charger_id: str, ev_id: str | None, source: str) -> None:
         """Make ev_id (or no EV) the selected one of the charger and replan it."""
+        previous = self.ev_for_charger(charger_id)
+        if ev_id is not None:
+            _LOGGER.info(
+                "%s: EV selected source=%s", self._ev_ctx(ev_id), source
+            )
+        elif previous is not None:
+            _LOGGER.info("%s: EV deselected source=%s", self._ev_ctx(previous), source)
+        else:
+            _LOGGER.info("%s: no EV selected source=%s", self._charger_ctx(charger_id), source)
         self._selected[charger_id] = ev_id
         if ev_id is not None:
             self._mark_dirty(self._states[ev_id])
@@ -344,7 +419,7 @@ class SmartChargingManager:
         charger_id = st.config.get(EV_CHARGER_ID) or ""
         if value == self.is_selected(ev_id):
             return
-        self._select(charger_id, ev_id if value else None)
+        self._select(charger_id, ev_id if value else None, "manual")
         if self._charger_connected.get(charger_id):
             self._manual_pick.add(charger_id)  # no auto selection until unplugged
         await self.async_update(force_refresh=True)
@@ -366,12 +441,23 @@ class SmartChargingManager:
             return False  # undecided: keep the current selection
         if self.ev_for_charger(charger_id) == on[0]:
             return False
-        self._select(charger_id, on[0])
+        self._select(charger_id, on[0], "auto")
         self.hass.async_create_task(self.async_update(force_refresh=True))
         return True
 
     def charging_allowed(self, charger_id: str, now: datetime | None = None) -> bool | None:
         """True inside a planned block, False when the charger should pause, None for no opinion.
+
+        See charging_decision for the rules.
+        """
+        return self.charging_decision(charger_id, now)[0]
+
+    def charging_decision(
+        self, charger_id: str, now: datetime | None = None
+    ) -> tuple[bool | None, str]:
+        """Return (charging_allowed, reason).
+
+        True inside a planned block, False when the charger should pause, None for no opinion.
 
         Fail-closed: a connected charger pauses while its selected EV has no plan (waiting for
         prices, no price source, target reached) or no EV is selected. Released (None) when the
@@ -379,22 +465,28 @@ class SmartChargingManager:
         charger is off for the selected EV, or the car is unplugged.
         """
         if charger_id in self._charge_now:
-            return None
+            return None, "charge now override"
         if not self._linked_evs(charger_id):
-            return None  # pure load balancing charger
+            return None, "no linked EV"  # pure load balancing charger
         ev_id = self.ev_for_charger(charger_id)
         if ev_id is None:
-            return False  # every EV deselected
+            return False, "no EV selected"  # every EV deselected
         st = self._states.get(ev_id)
-        if st is None or not st.smart_enabled or not st.control_enabled:
-            return None
+        if st is None:
+            return None, "unknown EV"
+        if not st.smart_enabled:
+            return None, "smart charging off"
+        if not st.control_enabled:
+            return None, "control charger off"
         if st.connected is False:
-            return None  # unplugged: release
+            return None, "car unplugged"  # release
         if st.session_completed:
-            return False  # plan completed or target reached in this plug session
+            return False, "session completed"  # plan completed or target reached
         if st.plan is None:
-            return False  # no plan: waiting for prices, no price source or nothing to charge
-        return self.in_block(ev_id, now)
+            return False, "no plan"  # waiting for prices, no price source or nothing to charge
+        if self.in_block(ev_id, now):
+            return True, "inside planned block"
+        return False, "outside planned block"
 
     def is_charge_now(self, charger_id: str) -> bool:
         """Whether the Charge now override is active for the charger."""
@@ -402,6 +494,7 @@ class SmartChargingManager:
 
     async def async_charge_now(self, charger_id: str) -> None:
         """Override smart charging pauses of the charger until it is unplugged."""
+        _LOGGER.info("%s: Charge now set, smart charging pauses skipped", self._charger_ctx(charger_id))
         self._charge_now.add(charger_id)
         self._plans_store.async_delay_save(self._plans_data, SAVE_DELAY_S)
         self._notify()
@@ -491,21 +584,35 @@ class SmartChargingManager:
         return hashlib.sha1(raw.encode()).hexdigest()
 
     def _replan(self, ev_id: str, st: EvState, now: datetime) -> None:
-        """Make a new plan (or none) for the current inputs."""
+        """Make a new plan (or none) for the current inputs, and log what changed."""
+        old = st.plan
+        source = self._make_plan(ev_id, st, now)
+        plan = st.plan
+        if plan is not None:
+            if old is None or old.inputs_key != plan.inputs_key or old.blocks != plan.blocks:
+                event = "restored" if source == "restored" else "replaced" if old else "created"
+                _LOGGER.info(
+                    "%s: plan %s %s", self._ev_ctx(ev_id), event, self._plan_summary(ev_id, st, plan)
+                )
+        elif old is not None:
+            self._drop_plan_log(ev_id, old, source)
+
+    def _make_plan(self, ev_id: str, st: EvState, now: datetime) -> str:
+        """Set st.plan. Returns "restored" or "planned", else the reason there is no plan."""
         st.dirty = False
         st.plan = None
-        if (
-            not st.smart_enabled
-            or st.connected is False
-            or st.energy_needed_kwh <= ENERGY_EPSILON_KWH
-        ):
-            return
+        if not st.smart_enabled:
+            return "smart charging off"
+        if st.connected is False:
+            return "car unplugged"
+        if st.energy_needed_kwh <= ENERGY_EPSILON_KWH:
+            return "no energy needed"
         if st.price_key is None or st.estimate is None:
-            return
+            return "no price source"
         deadline = self._deadline(st.config, now)
         slots = st.slots
         if not slots or (deadline is not None and slots[-1].end < deadline):
-            return  # waiting for prices
+            return "waiting for prices"
         key = self._inputs_key(st, st.soc, st.estimate)
         persisted = self._persisted.pop(ev_id, None)
         plan: ChargePlan | None = None
@@ -514,6 +621,7 @@ class SmartChargingManager:
                 plan = ChargePlan.from_dict(persisted)
             except (KeyError, ValueError, TypeError):
                 plan = None
+        source = "restored" if plan is not None else "planned"
         if plan is None:
             plan = plan_cheapest(
                 slots,
@@ -533,6 +641,8 @@ class SmartChargingManager:
         if plan.blocks:
             st.plan = plan
             st.slots_end = slots[-1].end
+            return source
+        return "no blocks"
 
     def _block_started(self, st: EvState, now: datetime) -> bool:
         return st.plan is not None and any(b.start <= now for b in st.plan.blocks)
@@ -599,6 +709,8 @@ class SmartChargingManager:
                     # Only the selected EV of a charger is planned and tracked
                     if st.plan is not None or st.session_completed:
                         plans_changed = True
+                    if st.plan is not None:
+                        self._drop_plan_log(ev_id, st.plan, "EV not selected")
                     st.plan = None
                     st.slots_end = None
                     st.session_completed = False
@@ -606,8 +718,8 @@ class SmartChargingManager:
                     st.charger_active = False
                     st.last_tick = None
                     st.dirty = True
-                    st.status = STATUS_NOT_SELECTED
-                    st.allowed = None
+                    self._set_status(ev_id, st, STATUS_NOT_SELECTED)
+                    self._set_allowed(ev_id, st, None, "EV not selected")
                     continue
 
                 had_plan = st.plan
@@ -633,8 +745,17 @@ class SmartChargingManager:
                 ):
                     st.session_completed = True
                     plans_changed = True
-                st.status = self._status(st, now)
-                st.allowed = self.charging_allowed(st.config.get(EV_CHARGER_ID) or "", now)
+                    _LOGGER.info(
+                        "%s: session completed reason=%s plan=%s",
+                        self._ev_ctx(ev_id),
+                        "target reached"
+                        if st.energy_needed_kwh <= ENERGY_EPSILON_KWH
+                        else "plan finished",
+                        st.plan.inputs_key[:8],
+                    )
+                self._set_status(ev_id, st, self._status(st, now))
+                allowed, reason = self.charging_decision(st.config.get(EV_CHARGER_ID) or "", now)
+                self._set_allowed(ev_id, st, allowed, reason)
 
             if plans_changed:
                 self._plans_store.async_delay_save(self._plans_data, SAVE_DELAY_S)
@@ -694,6 +815,11 @@ class SmartChargingManager:
             self._manual_pick.discard(charger_id)  # unplugged: auto selection is back
         if not connected and previous is not False and charger_id in self._charge_now:
             self._charge_now.discard(charger_id)  # unplug (or restart): override ends
+            _LOGGER.info(
+                "%s: Charge now cleared reason=%s",
+                self._charger_ctx(charger_id),
+                "car unplugged" if previous else "restart",
+            )
             self._plans_store.async_delay_save(self._plans_data, SAVE_DELAY_S)
             self._notify()
         if connected and charger_id not in self._manual_pick and self._auto_select(charger_id):
@@ -704,7 +830,7 @@ class SmartChargingManager:
             return
         power_kw = self._power_kw(st)
         st.charger_active = mode in (MODE_CHARGING, MODE_LIMITED)
-        self._track_session(st, connected)
+        self._track_session(ev_id, st, connected)  # type: ignore[arg-type]
         self._estimate_soc(st, now, connected, power_kw)
         self._learning.feed(
             ev_id,  # type: ignore[arg-type]
@@ -715,12 +841,18 @@ class SmartChargingManager:
             self._model_type(st),
         )
 
-    def _track_session(self, st: EvState, connected: bool) -> None:
+    def _track_session(self, ev_id: str, st: EvState, connected: bool) -> None:
         previous, st.connected = st.connected, connected
         if connected == previous:
             return
+        if connected or previous:
+            _LOGGER.info(
+                "%s: plug session %s", self._ev_ctx(ev_id), "started" if connected else "ended"
+            )
         if not connected:
             # Unplugged: drop the plan and release the charger
+            if st.plan is not None:
+                self._drop_plan_log(ev_id, st.plan, "car unplugged")
             changed = st.plan is not None or st.session_completed
             st.plan = None
             st.slots_end = None

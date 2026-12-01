@@ -20,6 +20,8 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+PAUSE_REASON = "outside planned block or no plan"
+
 
 class OverloadDetector:
     """Detects a household phase above OVERLOAD_FACTOR x fuse for OVERLOAD_DURATION_S.
@@ -65,7 +67,13 @@ class LimitSender:
       meter sensors come up; the charger keeps its previous limit meanwhile.
     """
 
-    def __init__(self, started_at: datetime, update_interval: timedelta) -> None:
+    def __init__(
+        self,
+        started_at: datetime,
+        update_interval: timedelta,
+        label: Callable[[], str] = lambda: "Charger",
+    ) -> None:
+        self._label = label  # subject of log lines: charger name, id and session
         self._started_at = started_at
         self._update_interval = update_interval
         self.last_sent: dict[str, int] | None = None
@@ -117,11 +125,27 @@ class LimitSender:
         if not send:
             return reason is not None, [reason] if reason else []
 
+        # Lower limits above the fuse go out before the update interval has passed
+        at_once = (
+            overload
+            and self.last_sent is not None
+            and self.last_sent_at is not None
+            and now - self.last_sent_at < self._update_interval
+            and any(limits[p] < self.last_sent[p] for p in limits)
+        )
         try:
             await charger.async_set_limits(limits)
         except HomeAssistantError as err:
-            _LOGGER.warning("Sending limits %s failed: %s", limits, err)
+            _LOGGER.warning("%s: sending limits %s failed: %s", self._label(), limits, err)
             return True, [f"Sending limits failed: {err}"]
+
+        if at_once:
+            _LOGGER.warning(
+                "%s: lower limits sent at once, household above fuse limits=%s previous=%s",
+                self._label(),
+                limits,
+                self.last_sent,
+            )
 
         _LOGGER.debug("Sent limits %s%s", limits, " (overload)" if overload else "")
         self.last_sent = dict(limits)
@@ -147,7 +171,9 @@ class PauseController:
         self,
         paused_by_us: bool = False,
         on_change: Callable[[bool], None] | None = None,
+        label: Callable[[], str] = lambda: "Charger",
     ) -> None:
+        self._label = label  # subject of log lines: charger name, id and session
         self.paused_by_us = paused_by_us
         self._on_change = on_change
         self._last_cmd: str | None = None
@@ -171,13 +197,28 @@ class PauseController:
             return 0.0
         return max(0.0, PAUSE_RETRY_INTERVAL_S - (now - self._last_at).total_seconds())
 
-    async def _send(self, charger: AbstractCharger, cmd: str, now: datetime) -> bool:
+    async def _send(
+        self, charger: AbstractCharger, cmd: str, now: datetime, reason: str, attempt: int = 1
+    ) -> bool:
         self._last_cmd, self._last_at = cmd, now
         try:
             await (charger.async_pause() if cmd == "pause" else charger.async_resume())
         except HomeAssistantError as err:
-            _LOGGER.warning("Charger %s failed: %s", cmd, err)
+            _LOGGER.warning(
+                "%s: smart charging %s command failed reason=%s error=%s",
+                self._label(),
+                cmd,
+                reason,
+                err,
+            )
             return False
+        _LOGGER.info(
+            "%s: smart charging %s sent reason=%s attempt=%s",
+            self._label(),
+            cmd,
+            reason,
+            attempt,
+        )
         return True
 
     async def async_apply(
@@ -201,7 +242,7 @@ class PauseController:
             if not self.paused_by_us:
                 if (wait := self._wait("pause", now)) > 0:
                     return wait
-                if await self._send(charger, "pause", now):
+                if await self._send(charger, "pause", now, PAUSE_REASON):
                     self._attempts = 1
                     self._set(True)
                     return PAUSE_RETRY_INTERVAL_S
@@ -214,18 +255,21 @@ class PauseController:
                 if not self._warned:
                     self._warned = True
                     _LOGGER.warning(
-                        "Charger still charging after %s pause commands", self._attempts
+                        "%s: still charging after %s pause commands",
+                        self._label(),
+                        self._attempts,
                     )
                 return None
             self._attempts += 1
-            await self._send(charger, "pause", now)
+            await self._send(charger, "pause", now, "still charging after pause", self._attempts)
             return PAUSE_RETRY_INTERVAL_S
 
         if not self.paused_by_us:
             return None
         if (wait := self._wait("resume", now)) > 0:
             return wait
-        if await self._send(charger, "resume", now):
+        reason = "charging allowed" if active else "load balancing off"
+        if await self._send(charger, "resume", now, reason):
             self._set(False)
             return None
         return PAUSE_RETRY_INTERVAL_S

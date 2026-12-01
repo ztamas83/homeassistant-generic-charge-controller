@@ -148,6 +148,27 @@ Known limitations:
 - No charging efficiency or taper is modelled.
 - Cost is shown without currency and grid fees.
 
+## Logging
+
+The integration logs one line per main event, at transitions only. Enable it in `configuration.yaml`:
+
+```yaml
+logger:
+  logs:
+    custom_components.generic_charge_controller: info
+```
+
+At INFO level the log shows:
+
+- Charger: car connected or disconnected (with the status change), charging started or stopped, load balancing switched on or off, failsafe left, overload cleared, smart charging pause and resume commands, Charge now set or cleared.
+- Smart charging: EV selected or deselected, plug session started or ended, plan created, replaced, restored or dropped (blocks, energy, cost, deadline), status changes, charging allowed changes with the reason, session completed, smart charging and control charger switched, Charge now pressed.
+- Prices: a new day of prices became available.
+- Learning: backfill done, reset, model replaced after a model type change.
+
+Warnings are logged for failsafe, a sustained overload, lower limits sent at once above the fuse, failed commands and failed price fetches. Per-tick details stay at DEBUG level.
+
+Every line names its subject with a name and its full id, for example `Charger "Garage" [cdabed2e...]` and `EV "Hyundai" [ev_id]`. The ids are the same as the device and EV ids of the integration, so they can be searched for in the log. Lines of a plug session carry `session=<8 hex chars>`, created when a car is connected and cleared when it is unplugged. Plans carry `plan=<8 hex chars>`.
+
 ## Development
 
 Requirements: Python 3.14, Node.js.
