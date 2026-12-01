@@ -148,7 +148,7 @@ export class CcEvDetail extends LitElement {
           </div>`
         : nothing}
       ${this._error ? html`<div class="error">${this._error}</div>` : nothing}
-      <ha-card .header=${this.ev.name}>
+      <ha-card class="settings" .header=${this.ev.name}>
         <div class="card-content">
           <div class="row">
             <span class="label">Status:</span>
@@ -174,29 +174,31 @@ export class CcEvDetail extends LitElement {
         </div>
       </ha-card>
 
-      <ha-card header="Charging estimate">
+      <ha-card class="estimate" header="Charging estimate">
         <div class="card-content">
           ${est
             ? html`
-                <div class="row">
-                  <span class="label">Power:</span>
-                  <span class="value">${est.power_kw.toFixed(1)} kW</span>
-                </div>
-                <div class="row">
-                  <span class="label">Duration:</span>
-                  <span class="value">${this._duration(est.duration_min)}</span>
-                </div>
-                <div class="row">
-                  <span class="label">Source:</span>
-                  <span class="value">${est.source === "learned" ? "Learned" : "Fallback"}</span>
-                </div>
-                <div class="row">
-                  <span class="label">Confidence:</span>
-                  <span class="value">${Math.round(est.confidence * 100)} %</span>
-                </div>
-                <div class="row">
-                  <span class="label">Samples:</span>
-                  <span class="value">${est.n_samples}</span>
+                <div class="stats">
+                  <div class="stat">
+                    <span class="label">Power</span>
+                    <span class="value">${est.power_kw.toFixed(1)} kW</span>
+                  </div>
+                  <div class="stat">
+                    <span class="label">Duration</span>
+                    <span class="value">${this._duration(est.duration_min)}</span>
+                  </div>
+                  <div class="stat">
+                    <span class="label">Source</span>
+                    <span class="value">${est.source === "learned" ? "Learned" : "Fallback"}</span>
+                  </div>
+                  <div class="stat">
+                    <span class="label">Confidence</span>
+                    <span class="value">${Math.round(est.confidence * 100)} %</span>
+                  </div>
+                  <div class="stat">
+                    <span class="label">Samples</span>
+                    <span class="value">${est.n_samples}</span>
+                  </div>
                 </div>
                 <cc-ev-hourly-power
                   .hourly=${est.hourly_kw}
@@ -213,7 +215,7 @@ export class CcEvDetail extends LitElement {
         </div>
       </ha-card>
 
-      <ha-card header="Schedule">
+      <ha-card class="schedule" header="Schedule">
         <div class="card-content">
           <cc-ev-schedule
             .hass=${this.hass}
@@ -235,9 +237,53 @@ export class CcEvDetail extends LitElement {
 
   static styles = css`
     :host {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+      container-type: inline-size;
+    }
+
+    .warning,
+    .error {
+      grid-column: 1 / -1;
+    }
+
+    @container (min-width: 900px) {
+      :host {
+        grid-template-columns: minmax(320px, 340px) 1fr;
+        align-items: start;
+      }
+      .settings {
+        grid-column: 1;
+        grid-row: span 2;
+      }
+      .estimate,
+      .schedule {
+        grid-column: 2;
+      }
+    }
+
+    .stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 24px;
+    }
+
+    .stat {
       display: flex;
       flex-direction: column;
-      gap: 16px;
+    }
+
+    .stat .label {
+      font-size: 12px;
+    }
+
+    .settings .card-content {
+      padding-top: 0;
+    }
+
+    .settings .row {
+      margin-bottom: 4px;
     }
 
     .helper {
