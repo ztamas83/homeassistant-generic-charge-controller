@@ -205,6 +205,21 @@ class SimParams:
     report_gap_quantiles: tuple = (
         (0.0, 1.0), (0.1, 1.0), (0.25, 2.0), (0.5, 5.0), (0.75, 28.0), (0.9, 43.0), (0.97, 94.0), (1.0, 120.0),
     )
+    # "event": the Easee reports shortly after its current changed by >= report_threshold_a
+    # (latency quantiles from `python -m scripts.replay.latency`: first report after a limit
+    # decrease or a status change, 1.1 s p10, 3 s median, 4.8 s p97), and also refreshes at
+    # report_steady_quantiles while the current is steady (gaps between recorded rows with an
+    # unchanged current, repeated rows within 0.5 s merged; 5 % exceed 89 s and make the
+    # integration see the current as unknown, as the recorded mode reasons do).
+    # "recorded-gaps": old model, gaps sampled from report_gap_quantiles regardless of changes.
+    report_model: str = "event"
+    report_threshold_a: float = 0.3
+    report_latency_quantiles: tuple = (
+        (0.0, 1.0), (0.1, 1.1), (0.25, 2.0), (0.5, 3.0), (0.75, 3.8), (0.9, 4.0), (0.97, 4.8), (1.0, 31.4),
+    )
+    report_steady_quantiles: tuple = (
+        (0.0, 0.5), (0.1, 1.0), (0.25, 1.9), (0.5, 28.1), (0.75, 33.3), (0.9, 62.9), (0.97, 97.1), (1.0, 175.1),
+    )
     tick_s: float = 3.0
     watchdog_s: float = 30.0
     seed: int = 1
@@ -239,12 +254,19 @@ def closed_loop(
     rng = random.Random(sp.seed)
     kw = {"balancer_factory": balancer_factory} if balancer_factory else {}
 
-    def gap() -> float:
-        u, pts = rng.random(), sp.report_gap_quantiles
+    def sample(pts: tuple) -> float:
+        u = rng.random()
         for (q0, g0), (q1, g1) in zip(pts, pts[1:]):
             if u <= q1:
                 return g0 + (g1 - g0) * (u - q0) / (q1 - q0)
         return pts[-1][1]
+
+    def gap() -> float:
+        return sample(sp.report_gap_quantiles if sp.report_model == "recorded-gaps" else sp.report_steady_quantiles)
+
+    event_model = sp.report_model == "event"
+    if sp.report_model not in ("event", "recorded-gaps"):
+        raise ValueError(f"unknown report model {sp.report_model!r}")
 
     for w0, w1 in windows:
         init_tick = next((tk for tk in reversed(rec.ticks) if tk.t <= w0 and tk.last_sent), None)
@@ -262,6 +284,7 @@ def closed_loop(
             report = dict(true0)
             report_at = w0
             next_meter, next_report = w0 + sp.meter_period_s, w0 + gap()
+            pending_at: float | None = None  # event model: report of a changed current
             last_tick, event = w0 - 1e9, True
             info: dict | None = None  # controller state after the latest tick (diagnose)
             for i in range(n):
@@ -273,7 +296,16 @@ def closed_loop(
                     meter = {ph: other[ph].at(t) + true[pm[ph]] for ph in LOADS}
                     next_meter += sp.meter_period_s
                     event = True
-                if t >= next_report:
+                if event_model:
+                    if pending_at is None and any(
+                        abs(true[ph] - report[ph]) >= sp.report_threshold_a for ph in CPHASES
+                    ):
+                        pending_at = t + sample(sp.report_latency_quantiles)
+                    if (pending_at is not None and t >= pending_at) or t >= next_report:
+                        report = dict(true)
+                        next_report, report_at, pending_at = t + gap(), t, None
+                        event = True
+                elif t >= next_report:
                     report = dict(history[max(0, i - int(round(sp.report_lag_s)))])
                     next_report, report_at = t + gap(), t
                     event = True

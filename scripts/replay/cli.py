@@ -48,6 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=1, help="random seed of the simulation")
     ap.add_argument("--balancer", choices=list(VARIANTS), default="both",
                     help="closed-loop balancer variant (steps on/off)")
+    ap.add_argument("--report-model", choices=("event", "recorded-gaps"), default="event",
+                    help="how the simulated Easee reports its current (default event)")
     ap.add_argument("--diagnose", action="store_true",
                     help="closed-loop: attribute over-fuse seconds to causes (implies --closed-loop)")
     args = ap.parse_args(argv)
@@ -70,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     if args.closed_loop:
         other = derive_other_load(rec, ctrl.phase_map)
-        sim = closed_loop(rec, other, wins, ctrl, ChargerParams(seed=args.seed), SimParams(seed=args.seed),
+        sim = closed_loop(rec, other, wins, ctrl, ChargerParams(seed=args.seed), SimParams(seed=args.seed, report_model=args.report_model),
                           balancer_factory=balancer_factory(args.balancer), diagnose=args.diagnose)
         cols["closed-loop"] = compute_metrics(
             wins, sim.status, sim.charger, sim.meter, ctrl.fuse_a, charger_hold_s=5, meter_hold_s=15
