@@ -135,8 +135,9 @@ class HourlyRateModel(ChargeRateModel):
 
     Each bucket (UTC hour start, epoch seconds) holds
     [weighted_sum, weight_sum, weighted_sum_sq] of the samples.
-    On update, buckets older than WINDOW_DAYS before the sample time are dropped. The
-    window is relative to the newest sample, so data survives a period without charging.
+    On update, buckets older than MAX_AGE_DAYS before the newest bucket are dropped, then
+    only the newest MAX_BUCKETS buckets are kept. The window counts charging hours, not
+    calendar time, so data survives a period without charging.
     Per local hour, all window buckets of that hour are pooled into n_h (weight), mean_h
     and std_h (pooled sample std). hour_confidence = min(n_h / HOUR_FULL_SAMPLES, 1) *
     clamp(1 - std_h / mean_h). Prediction uses the hour mean when n_h >= MIN_HOUR_SAMPLES
@@ -149,7 +150,8 @@ class HourlyRateModel(ChargeRateModel):
 
     TYPE = "hourly"
     VERSION = 2
-    WINDOW_DAYS = 7
+    MAX_BUCKETS = 150
+    MAX_AGE_DAYS = 180
     MIN_HOUR_SAMPLES = 3
     HOUR_FULL_SAMPLES = 12
     MIN_HOUR_CONFIDENCE = 0.3
@@ -178,8 +180,10 @@ class HourlyRateModel(ChargeRateModel):
         bucket[1] += w
         bucket[2] += power_kw * power_kw * w
         if prune:
-            cutoff = max(self._buckets) - int(timedelta(days=self.WINDOW_DAYS).total_seconds())
+            cutoff = max(self._buckets) - int(timedelta(days=self.MAX_AGE_DAYS).total_seconds())
             for k in [k for k in self._buckets if k < cutoff]:
+                del self._buckets[k]
+            for k in sorted(self._buckets)[: -self.MAX_BUCKETS]:
                 del self._buckets[k]
 
     def _stats(self, keys: list[int]) -> tuple[float, float, float] | None:
