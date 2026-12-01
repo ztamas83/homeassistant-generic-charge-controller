@@ -43,7 +43,7 @@ from .const import (
     SETTING_STALE_AFTER,
     UPDATE_INTERVAL,
 )
-from .control import LimitSender, OverloadDetector, PauseController
+from .control import LimitSender, OverloadDetector, PauseController, cap_at_sent
 from .log_utils import charger_label, plug_sessions, with_session
 from .loadbalancer.balancer import BalancerConfig, PhaseLoad, SafeLoadBalancer
 from .readings import read_current_a
@@ -299,12 +299,22 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
         self._track_connection(charger_id, charger)
         phase_map: dict[str, str] = config[CH_PHASE_MAP]  # household phase -> charger phase
         charger_currents = charger.phase_currents()
+        # The car cannot draw more than the limit sent: a higher report is old
+        sender = self._senders.get(charger_id)
+        balancer_currents = cap_at_sent(
+            charger_currents, sender.last_sent if sender else None
+        )
+        fuse_a = float(household[HH_FUSE])
+        above_fuse = any(
+            v is not None and v > fuse_a - self._settings[SETTING_SAFETY_MARGIN]
+            for v in household_loads.values()
+        )
 
         result = self._balancer(charger_id, float(household[HH_FUSE])).calculate(
             {
                 phase: PhaseLoad(
                     household_a=household_loads[phase],
-                    charger_a=charger_currents[phase_map[phase]],
+                    charger_a=balancer_currents[phase_map[phase]],
                 )
                 for phase in PHASES
             },
@@ -368,6 +378,7 @@ class ChargeControllerCoordinator(DataUpdateCoordinator):
                     result.failsafe,
                     overload,
                     now,
+                    above_fuse,
                 )
                 reasons += send_reasons
                 if pending and (due := sender.seconds_until_due(now)) is not None:

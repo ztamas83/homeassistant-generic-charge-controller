@@ -28,7 +28,7 @@ def tick_info(ad, t, meter, report, out, ctrl) -> dict:
     cfg = bal.config
     used, hold = {}, {}
     for ph, hh in meter.items():
-        raw = max(0.0, hh - (report.get(pm[ph]) or 0.0))
+        raw = max(0.0, hh - ((ad.charger_in or report).get(pm[ph]) or 0.0))
         samples = getattr(bal, "_samples", {}).get(ph)
         if cfg.other_load_window_s > 0 and samples and hh <= cfg.fuse_a - cfg.safety_margin_a:
             used[ph] = float(median(v for _, v in samples))

@@ -180,24 +180,26 @@ async def test_held_back_limits_sent_after_interval(hass, calls, freezer):
     assert limits_sent(calls[-1]) == (11, 9, 16)
 
 
-async def test_sustained_overload_bypasses_interval(hass, calls, freezer):
+async def test_overload_sends_decrease_at_once_and_flags_overload(hass, calls, freezer):
     await setup_integration(hass)
     await _active_and_settled(hass)
 
     # Household L1 (charger P2) at 31 A: above 150 % of the 20 A fuse
     set_meter_states(hass, 31, 9, 15.2)
     await hass.async_block_till_done()
-    assert len(calls) == 1  # not yet sustained for 10 s
+    # Above the fuse: the lower limit is sent at once, not yet flagged as sustained overload
+    assert len(calls) == 2
+    assert limits_sent(calls[-1]) == (11, 0, 16)
+    assert hass.states.get(MODE).attributes["overload"] is False
 
     freezer.tick(timedelta(seconds=11))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
 
-    assert limits_sent(calls[-1]) == (11, 0, 16)
     assert hass.states.get(MODE).attributes["overload"] is True
 
 
-async def test_short_overload_waits_for_interval(hass, calls, freezer):
+async def test_short_overload_sends_at_once_above_fuse(hass, calls, freezer):
     await setup_integration(hass)
     await _active_and_settled(hass)
 
@@ -211,7 +213,7 @@ async def test_short_overload_waits_for_interval(hass, calls, freezer):
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
 
-    assert len(calls) == 1
+    assert len(calls) == 2  # sent when the meter went above the fuse, nothing after
 
 
 async def test_charger_status_change_triggers_update(hass, calls):

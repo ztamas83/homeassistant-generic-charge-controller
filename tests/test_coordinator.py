@@ -3,10 +3,12 @@
 from datetime import timedelta
 
 import pytest
+from homeassistant.util import dt as dt_util
 from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.generic_charge_controller.const import DOMAIN
+from custom_components.generic_charge_controller.control import LimitSender
 from custom_components.generic_charge_controller.coordinator import ChargeControllerCoordinator
 
 from .conftest import HOUSEHOLD_CONFIG, PHASE_MAP, set_easee_states, set_meter_states
@@ -64,6 +66,24 @@ async def test_targets_follow_phase_map(hass, coordinator, easee_device):
     assert charger["target_current_P3"] == 16
     assert charger["charger_current_P1"] == 8
     assert charger["mode"] == "limited"
+
+
+async def test_charger_current_capped_at_limit_sent(hass, coordinator, easee_device):
+    """A reported charger current above the limit sent is old: less is subtracted from the meter."""
+    sender = LimitSender(dt_util.utcnow(), timedelta(seconds=30))
+    sender.last_sent = {"P1": 8, "P2": 5, "P3": 8}
+    sender.last_sent_at = dt_util.utcnow()
+    coordinator._senders[easee_device.id] = sender
+    # Household L1 = 12 A, charger P2 reports 8 A but only 5 A is allowed: other load 7 A
+    # (not 4 A) -> 20 - 1 - 7 = 12 A
+    set_meter_states(hass, 12, 9, 15.2)
+    set_easee_states(hass, currents=(8, 8, 8), status="charging", rated_current=16)
+
+    data = await coordinator._async_update_data()
+
+    charger = data["chargers"][easee_device.id]
+    assert charger["target_current_P2"] == 12
+    assert charger["charger_current_P2"] == 8  # the report itself is unchanged
 
 
 async def test_mode_charging(hass, coordinator, easee_device):

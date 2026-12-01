@@ -7,6 +7,7 @@ from homeassistant.exceptions import HomeAssistantError
 from custom_components.generic_charge_controller.control import (
     LimitSender,
     OverloadDetector,
+    cap_at_sent,
 )
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -32,8 +33,8 @@ def at(seconds: float) -> datetime:
     return T0 + timedelta(seconds=seconds)
 
 
-async def apply(sender, charger, values, seconds, failsafe=False, overload=False):
-    return await sender.async_apply(charger, values, failsafe, overload, at(seconds))
+async def apply(sender, charger, values, seconds, failsafe=False, overload=False, above_fuse=False):
+    return await sender.async_apply(charger, values, failsafe, overload, at(seconds), above_fuse)
 
 
 # LimitSender
@@ -71,6 +72,43 @@ async def test_increase_waits_for_update_interval():
 
     await apply(sender, charger, limits(12, 10, 10), 31)
     assert charger.sent[-1] == limits(12, 10, 10)
+
+
+async def test_above_fuse_sends_decrease_at_once():
+    charger, sender = FakeCharger(), LimitSender(T0, INTERVAL)
+    await apply(sender, charger, limits(16, 16, 16), 0)
+
+    assert await apply(sender, charger, limits(0, 16, 16), 5, above_fuse=True) == (False, [])
+    assert charger.sent[-1] == limits(0, 16, 16)
+
+
+async def test_above_fuse_does_not_send_increase_at_once():
+    charger, sender = FakeCharger(), LimitSender(T0, INTERVAL)
+    await apply(sender, charger, limits(10, 16, 16), 0)
+
+    pending, _ = await apply(sender, charger, limits(12, 16, 16), 5, above_fuse=True)
+    assert pending
+    assert len(charger.sent) == 1
+
+
+async def test_below_fuse_decrease_waits_for_interval():
+    charger, sender = FakeCharger(), LimitSender(T0, INTERVAL)
+    await apply(sender, charger, limits(16, 16, 16), 0)
+
+    pending, _ = await apply(sender, charger, limits(0, 16, 16), 5, above_fuse=False)
+    assert pending
+    assert len(charger.sent) == 1
+
+
+def test_cap_at_sent_limits_reported_current():
+    currents = {"P1": 8.0, "P2": 3.0, "P3": None}
+    assert cap_at_sent(currents, limits(6, 16, 6)) == {"P1": 6.0, "P2": 3.0, "P3": None}
+
+
+def test_cap_at_sent_without_limits_sent():
+    currents = {"P1": 8.0, "P2": None, "P3": 0.0}
+    assert cap_at_sent(currents, None) == currents
+    assert cap_at_sent(currents, {"P1": 0}) == {"P1": 0.0, "P2": None, "P3": 0.0}
 
 
 async def test_overload_sends_decrease_at_once():

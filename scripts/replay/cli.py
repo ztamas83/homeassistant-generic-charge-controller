@@ -50,6 +50,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="closed-loop balancer variant (steps on/off)")
     ap.add_argument("--report-model", choices=("event", "recorded-gaps"), default="event",
                     help="how the simulated Easee reports its current (default event)")
+    ap.add_argument("--fixes", choices=("none", "send", "cap", "both"), default="both",
+                    help="coordinator fixes: send = lower limits at once above fuse - margin, "
+                         "cap = subtracted charger current <= limit sent (default both)")
     ap.add_argument("--diagnose", action="store_true",
                     help="closed-loop: attribute over-fuse seconds to causes (implies --closed-loop)")
     args = ap.parse_args(argv)
@@ -61,7 +64,9 @@ def main(argv: list[str] | None = None) -> int:
     rec = load_csv(args.data)
     t0 = parse_time(args.t_from) if args.t_from else rec.start
     t1 = parse_time(args.t_to) if args.t_to else rec.end
-    ctrl = ControllerParams()
+    ctrl = ControllerParams(
+        send_at_once_above_fuse=args.fixes in ("send", "both"), cap_charger_at_sent=args.fixes in ("cap", "both")
+    )
     wins = session_windows(rec, t0, t1)
     hours = sum(b - a for a, b in wins) / 3600
     print(f"Period {datetime.fromtimestamp(t0, TZ):%Y-%m-%d %H:%M} to {datetime.fromtimestamp(t1, TZ):%Y-%m-%d %H:%M}"
@@ -94,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{name:14}" + "".join(f"{f(m):>14}" for m in cols.values()))
     if args.open_loop:
         for label, flag in (("recorded unknown-reasons", True), ("age-based staleness", False)):
-            r = open_loop(rec, ctrl, t0, t1, use_recorded_staleness=flag)
+            r = open_loop(rec, dataclasses.replace(ctrl, send_at_once_above_fuse=False, cap_charger_at_sent=False), t0, t1, use_recorded_staleness=flag)
             print(f"open-loop match ({label}): {r.rate:.1%} of {r.ticks} ticks "
                   f"(within 1 A per phase: {r.near_rate:.1%})")
     return 0
