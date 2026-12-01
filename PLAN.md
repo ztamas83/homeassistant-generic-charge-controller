@@ -191,6 +191,26 @@ Items:
 Suggested order: A = items 1, 2, 6; B = items 3, 5; C = item 4.
 Open question: also rename the charger button entity to "Charge without plan"?
 
+### Step 10: Fix charging oscillation (stop/restart cycling)
+Status: [ ] planned 2026-12-01, not started. Branch `fix-charging-oscillation`.
+
+Finding (recorder, nights 2026-11-29/30 and 2026-12-01, fuse 16 A, margin 0, other load ~8/7.3/8.9 A):
+- The charger stops and restarts ~20 times per hour (charging -> awaiting_start -> ready_to_charge -> charging, 10-30 s at 0 kW each). 75-85 % of charging time is lost for learning (collector drops the batch on every dip), and the average power is far below what headroom allows.
+- Sequence: car ramps up; meter already shows the car (~5 A) while the Easee per-phase current still reports the ramp value (2.7 A) -> other load overestimated by 2-3 A -> headroom < 6 A -> phase set to 0. Ramp-up (2 A/min) keeps it below 6 A for ~30 s. Mixed per-phase limits (e.g. P1=0, P2=0, P3=7) make the Easee switch 3-phase <-> 1-phase, each switch is a stop/restart.
+- Meter above 16 A on a phase: 1-3 min total over ~38 h, peak 21 A (L1).
+
+Causes: (1) unsynchronized meter vs charger readings, (2) no hysteresis at the 6 A minimum, (3) independent per-phase limits trigger phase switching, (4) small real headroom (7-8 A).
+
+Plan (each item verified with the replay harness before deploy):
+1. Replay harness (`scripts/`): feeds a recorder export (meter L1-L3, Easee per-phase current, status) through the balancer and a simple charger model; reports stops/hour, mean charging current, minutes above fuse. Done when it reproduces ~20 stops/hour for the 2026-12-01 night.
+2. Robust other-load estimate: per phase, median of computed other load over the last 30 s. Only a raw meter value above the fuse cuts immediately (plus the existing overload detector).
+3. Hysteresis at the minimum: start a phase only after headroom >= 6 A for 60 s; stop only after headroom < 6 A for 60 s or on overload. Ramp-up applies above the minimum only. (Accepted: up to ~1 A over fuse for <= 60 s.)
+4. Phase-consistent limits per session, no symmetric default (EVs differ): detect the phases the car draws on from the charger's per-phase current; send the same limit (min target over those phases) to all used phases, all-or-nothing, so the Easee never switches phase mode mid-session. Until detected (session start), use the min over all phases. Open: how the Easee treats limits on phases a 1-phase car does not use; verify with a 1-phase session before choosing 0 vs same value.
+5. Sample collector tolerates dips < 60 s (pause the batch instead of discarding it).
+6. Verify: replay before/after, unit tests, deploy, check one night (stops/hour, mean power, hourly learning profile).
+
+Already on the branch: count-based learning window (newest 150 charging-hour buckets, max age 180 days) instead of 7 days.
+
 ### Later
 - Multiple chargers per household with fair sharing
 - Solar charging
