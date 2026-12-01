@@ -141,6 +141,7 @@ export class CcEvDetail extends LitElement {
       this.chargerControlSwitch !== null &&
       this.hass.states[this.chargerControlSwitch]?.state === "off";
     return html`
+      <div class="layout">
       ${chargerOff
         ? html`<div class="warning">
             Load balancing is switched off for the linked charger. Smart charging cannot control
@@ -226,6 +227,7 @@ export class CcEvDetail extends LitElement {
           ></cc-ev-schedule>
         </div>
       </ha-card>
+      </div>
     `;
   }
 
@@ -237,10 +239,14 @@ export class CcEvDetail extends LitElement {
 
   static styles = css`
     :host {
+      display: block;
+      container-type: inline-size;
+    }
+
+    .layout {
       display: grid;
       grid-template-columns: 1fr;
       gap: 16px;
-      container-type: inline-size;
     }
 
     .warning,
@@ -249,7 +255,7 @@ export class CcEvDetail extends LitElement {
     }
 
     @container (min-width: 900px) {
-      :host {
+      .layout {
         grid-template-columns: minmax(320px, 340px) 1fr;
         align-items: start;
       }
