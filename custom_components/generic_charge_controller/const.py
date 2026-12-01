@@ -60,6 +60,14 @@ MODES = [MODE_IDLE, MODE_CHARGING, MODE_LIMITED, MODE_FAILSAFE, MODE_SCHEDULED_P
 
 # Load balancing
 MIN_CHARGING_CURRENT_A = 6  # IEC 61851 minimum; below this a phase is paused (0 A)
+# The other load is the median over this window (0 = use the latest value)
+OTHER_LOAD_WINDOW_S = 30
+# A phase starts after headroom >= minimum for this long, stops after headroom < minimum
+# for this long (0 for both = no hysteresis)
+START_DELAY_S = 60
+STOP_DELAY_S = 60
+# Below minimum - this many ampere a phase stops at once instead of after STOP_DELAY_S
+HOLD_MAX_DEFICIT_A = 1
 
 # Sending limits to chargers
 PAUSE_RETRY_INTERVAL_S = 90  # wait before repeating a pause or resume command

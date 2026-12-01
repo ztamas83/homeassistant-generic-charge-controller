@@ -154,7 +154,7 @@ def test_adapter_sends_first_then_waits_for_update_interval():
         assert out.sent == {"P1": 8, "P2": 8, "P3": 8}
         household = {"L1": 10.0, "L2": 8.0, "L3": 8.0}
         out = ad.step(1010, household, charger, 16.0)  # decrease, interval not passed
-        assert out.targets["P1"] == 6 and out.sent is None
+        assert out.targets["P1"] == 7 and out.sent is None  # median of 8 A and 10 A
         out = ad.step(1031, household, charger, 16.0)
         assert out.sent == {"P1": 6, "P2": 8, "P3": 8}
         # phase map: L3 -> P2

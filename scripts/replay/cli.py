@@ -3,15 +3,31 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .adapter import ControllerParams
 from .charger_model import ChargerParams
+from custom_components.generic_charge_controller.loadbalancer.balancer import SafeLoadBalancer
+
 from .loader import load_csv
 from .metrics import compute_metrics
 from .otherload import derive_other_load
 from .replay import SimParams, closed_loop, open_loop, session_windows
+
+VARIANTS = {
+    "baseline": {"other_load_window_s": 0, "start_delay_s": 0, "stop_delay_s": 0},
+    "median": {"start_delay_s": 0, "stop_delay_s": 0},
+    "hysteresis": {"other_load_window_s": 0},
+    "both": {},
+}
+
+
+def balancer_factory(variant: str):
+    overrides = VARIANTS[variant]
+    return lambda cfg: SafeLoadBalancer(dataclasses.replace(cfg, **overrides))
+
 
 TZ = ZoneInfo("Europe/Stockholm")
 
@@ -29,6 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--open-loop", action="store_true")
     ap.add_argument("--closed-loop", action="store_true")
     ap.add_argument("--seed", type=int, default=1, help="random seed of the simulation")
+    ap.add_argument("--balancer", choices=list(VARIANTS), default="both",
+                    help="closed-loop balancer variant (steps on/off)")
     args = ap.parse_args(argv)
     if not (args.open_loop or args.closed_loop):
         args.open_loop = args.closed_loop = True
@@ -47,7 +65,8 @@ def main(argv: list[str] | None = None) -> int:
     }
     if args.closed_loop:
         other = derive_other_load(rec, ctrl.phase_map)
-        sim = closed_loop(rec, other, wins, ctrl, ChargerParams(seed=args.seed), SimParams(seed=args.seed))
+        sim = closed_loop(rec, other, wins, ctrl, ChargerParams(seed=args.seed), SimParams(seed=args.seed),
+                          balancer_factory=balancer_factory(args.balancer))
         cols["closed-loop"] = compute_metrics(
             wins, sim.status, sim.charger, sim.meter, ctrl.fuse_a, charger_hold_s=5, meter_hold_s=15
         )

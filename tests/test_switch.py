@@ -1,6 +1,7 @@
 """Tests for the load balancing switch and sending limits to the charger."""
 
 from datetime import timedelta
+from functools import partial
 
 import pytest
 from homeassistant.const import STATE_OFF, STATE_ON
@@ -14,6 +15,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.generic_charge_controller.const import DOMAIN
+from custom_components.generic_charge_controller.loadbalancer.balancer import BalancerConfig
 
 from .conftest import (
     HOUSEHOLD_CONFIG,
@@ -142,8 +144,13 @@ async def _active_and_settled(hass) -> None:
     await hass.async_block_till_done()
 
 
-async def test_meter_change_recalculates_at_once(hass, calls):
+async def test_meter_change_recalculates_at_once(hass, calls, monkeypatch):
     """Targets follow a meter change at once; sending waits for the update interval."""
+    # Without the median a single meter change shows in the target (tested in test_balancer)
+    monkeypatch.setattr(
+        "custom_components.generic_charge_controller.coordinator.BalancerConfig",
+        partial(BalancerConfig, other_load_window_s=0),
+    )
     await setup_integration(hass)
     await _active_and_settled(hass)
 
