@@ -158,6 +158,39 @@ Decisions:
 Verify:
 - Unit tests; HA test with Nord Pool and a real charger.
 
+### Step 9: Dashboard redesign (charger-centric)
+Status: [ ] proposed 2026-11-30, not started
+
+Today the dashboard (`frontend/src/components/cc-dashboard.ts`) shows only EV cards grouped by household; chargers are missing, so the charger Charge now override is only in the charger detail view.
+
+Proposed layout per household:
+```
+┌ Home ─ L1 12.3 A  L2 9.1 A  L3 15.2 A ─ Fuse 20 A ─ SE3 ──────────────┐
+│ ┌ Garage charger ──────────────────────────────────────────────────┐ │
+│ │ ● Connected · Paused: waiting for tomorrow's prices               │ │
+│ │ 3 × 10 A of 16 A        [Load balancing ●]  [Charge without plan]  │ │
+│ │ Car on charger:  ( Tesla )( Leaf )( Guest )                       │ │
+│ │ ┌ Tesla ──────────────────────────────────────────────────────┐  │ │
+│ │ │ 42 % → 80 %  · 19 kWh · ~11 kW · ready by 07:00              │  │ │
+│ │ │ price/plan timeline   next 02:00-04:00 · 12.40 SEK          │  │ │
+│ │ │ [Smart charging ●]   target slider 80 %                      │  │ │
+│ │ └──────────────────────────────────────────────────────────────┘  │ │
+│ └───────────────────────────────────────────────────────────────────┘ │
+│  Other EVs (not on a charger): Leaf 65 % · not selected                │
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+Items:
+1. Charger card per charger: connected state, mode, plain-language reason (waiting for prices, target reached, planned block until HH:MM, Charge now active until unplugged), phase currents vs max, Load balancing switch.
+2. Charge without plan button on the charger card (the charger Charge now override, renamed). Shows "Active until unplugged" when on. Optional: a cancel action (needs a backend clear method).
+3. Car picker per charger (segmented: each linked EV + Guest), replacing the per-EV Selected for charging toggle. Guest = deselect all EVs + Charge without plan.
+4. Selected EV nested in its charger card: SOC → target, energy, power, ready-by, existing price/plan timeline, Smart charging toggle, inline target slider. Non-selected EVs as compact rows.
+5. Per-EV Charge now button: remove or relabel "Smart charging off" (it disables smart charging permanently, unlike the charger override).
+6. Waiting-for-prices hint: when tomorrow's prices are usually published (Nord Pool ~13:00 CET).
+
+Suggested order: A = items 1, 2, 6; B = items 3, 5; C = item 4.
+Open question: also rename the charger button entity to "Charge without plan"?
+
 ### Later
 - Multiple chargers per household with fair sharing
 - Solar charging
@@ -168,6 +201,7 @@ Verify:
 1. Fail-safe target when meter data is missing: 0 A (pause). Decided 2026-10-10.
 2. Old store data is discarded in step 1 (store v2). Decided 2026-10-10.
 3. `HistoryStore` is deleted (step 6); statistics will use the HA recorder. Decided 2026-10-10.
+4. Smart charging fails closed: a connected charger is paused while its selected EV has no plan (waiting for prices, no price source, target reached, no EV selected), unless smart charging or control charger is off for the EV. A per-charger "Charge now" button overrides the pause until unplug. Decided 2026-11-30.
 
 ## Notes for later steps
 
@@ -192,3 +226,4 @@ Verify:
 - 2026-10-11: Step 5 implemented. Settings for safety margin, ramp-up speed and stale timeout (validated, defaults, reload on save, Settings tab with helper texts). Charger detail: live status card (switch state with Start/Stop, mode and reasons, per phase household load, charger current and target, fuse, margin, update interval, last sent limits) and a hint when the Easee `circuit_current` entity is disabled (discovery reports disabled entities). Charger cards show whether limits are sent. WS `entities` includes the switch. 118 tests pass.
 - 2026-10-11: Charger configuration card is collapsible (header toggles, summary when collapsed); collapsed when configured, expanded when not, collapses after saving.
 - 2026-10-11: Step 6 implemented. Removed unused modules (`exceptions.py`, `models/`, `utils/history_store.py`), constants, old config flow code, RoomMind types, unused panel styles and element loading, unused npm dependency. Config flow only confirms (single config entry via manifest), translations in `translations/en.json`. Manifest: name, dependencies `frontend`/`http`/`websocket_api`, version 0.2.0, issue tracker. `make deploy` replaces the remote folder via a temporary folder (removed files disappear), `make build` uses `npm ci`. README rewritten, `.env.example` added, `hacs.json` minimum HA 2026.10.0. 120 tests pass.
+- 2026-11-30: Smart charging fails closed (no plan -> charger paused, e.g. plug-in before tomorrow's prices exist). Charger button `charge_now` overrides pauses until unplug (persisted, cleared on first disconnected tick after restart). `paused_loaded` is set after the first plan. 266 tests pass.

@@ -231,6 +231,7 @@ async def test_entities(hass, ws, easee_device):
     }
     charger = result["chargers"][easee_device.id]
     assert charger["control_switch"] == "switch.garage_charger_load_balancing_load_balancing_active"
+    assert charger["charge_now_button"] == "button.garage_charger_load_balancing_charge_now"
     assert charger["target_current_P1"] == "sensor.garage_charger_load_balancing_target_current_p1"
     assert charger["charger_current_P3"] == "sensor.garage_charger_load_balancing_charger_current_p3"
     assert charger["mode"] == "sensor.garage_charger_load_balancing_mode"

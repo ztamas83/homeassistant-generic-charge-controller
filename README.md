@@ -124,6 +124,13 @@ run). With it on, the charger is paused outside planned blocks. Pausing works
 only while the charger's **Load balancing active** switch is on; switching it
 off resumes a session paused by smart charging.
 
+A connected charger is also paused while its selected EV has no plan: waiting for prices,
+no price source configured, target already reached, or no EV selected. This does not apply
+when Smart charging or Control charger is off for the EV, or when the car is unplugged.
+Chargers without a linked EV are never paused. The charger has a button `charge_now`
+("Charge now"), for example for a guest car, that overrides all smart charging pauses of the
+charger until the car is unplugged (load balancing still applies).
+
 Learning: the charging power is estimated from the EV's own power samples
 while it charges unthrottled, seeded from recorder history. Until 6 samples
 exist, the fallback power setting is used.

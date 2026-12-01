@@ -52,6 +52,7 @@ export class CcChargerStatus extends LitElement {
     const mode = modeState?.state;
     const attrs = (modeState?.attributes ?? {}) as Record<string, any>;
     const reasons: string[] = attrs.reasons ?? [];
+    const chargeNowActive = reasons.some((r) => r.startsWith("Charge now"));
     const lastSent: Record<string, number> | null = attrs.last_sent ?? null;
     const lastSentAt: string | null = attrs.last_sent_at ?? null;
     const currentsMissing =
@@ -76,6 +77,22 @@ export class CcChargerStatus extends LitElement {
               @click=${() => this._setActive(!active)}
             >
               ${active ? "Stop" : "Start"}
+            </ha-button>
+          </div>
+          <div class="control">
+            <div>
+              <div class="control-title">Charge now</div>
+              <div class="secondary">
+                ${chargeNowActive
+                  ? "Active until the car is unplugged."
+                  : "Charges regardless of smart charging until the car is unplugged (e.g. a guest car)."}
+              </div>
+            </div>
+            <ha-button
+              .disabled=${this._busy || !this.chargerEntities.charge_now_button}
+              @click=${() => this._chargeNow()}
+            >
+              Charge now
             </ha-button>
           </div>
           ${this._error ? html`<p class="error">${this._error}</p>` : nothing}
@@ -144,6 +161,20 @@ export class CcChargerStatus extends LitElement {
         </div>
       </ha-card>
     `;
+  }
+
+  private async _chargeNow() {
+    this._busy = true;
+    this._error = "";
+    try {
+      await this.hass.callService("button", "press", {
+        entity_id: this.chargerEntities.charge_now_button,
+      });
+    } catch (err: any) {
+      this._error = err?.message ?? String(err);
+    } finally {
+      this._busy = false;
+    }
   }
 
   private async _setActive(active: boolean) {

@@ -56,6 +56,7 @@ async def test_async_setup_entry(mock_hass, mock_config_entry):
         
         mock_coord = mock_coord_class.return_value
         mock_coord.async_config_entry_first_refresh = AsyncMock()
+        mock_coord.async_refresh = AsyncMock()
         
         result = await async_setup_entry(mock_hass, mock_config_entry)
         

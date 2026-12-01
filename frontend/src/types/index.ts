@@ -80,7 +80,8 @@ export type ChargerEntityKey =
   | "charger_current_P2"
   | "charger_current_P3"
   | "mode"
-  | "control_switch";
+  | "control_switch"
+  | "charge_now_button";
 
 export type EvEntityKey =
   | "current_soc"

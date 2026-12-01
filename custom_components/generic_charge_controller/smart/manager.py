@@ -58,6 +58,7 @@ PLANS_STORAGE_VERSION = 1
 ENERGY_EPSILON_KWH = 0.05
 SESSION_KEY = "_session_completed"  # plans file key: EV ids whose plug session has completed
 PAUSED_KEY = "_paused_chargers"  # plans file key: charger ids paused by us
+CHARGE_NOW_KEY = "_charge_now_chargers"  # plans file key: chargers with the Charge now override
 SELECTED_KEY = "_selected_evs"  # plans file key: {charger id: selected EV id or None}
 MAX_TICK_GAP_S = 90  # longer gaps are not integrated into the SOC estimate
 MIN_ESTIMATE_POWER_KW = 0.2
@@ -111,6 +112,7 @@ class SmartChargingManager:
         self._plans_store: Store = Store(hass, PLANS_STORAGE_VERSION, f"{DOMAIN}_plans")
         self._persisted: dict[str, dict] = {}
         self._paused: set[str] = set()
+        self._charge_now: set[str] = set()  # chargers overriding smart charging pauses
         self.paused_loaded = False  # persisted pause state is available
         # Selected EV per charger. A missing charger means the default (first linked EV),
         # None means the user deselected every EV of the charger.
@@ -156,7 +158,10 @@ class SmartChargingManager:
 
         paused = self._persisted.pop(PAUSED_KEY, [])
         self._paused = {c for c in paused if isinstance(c, str)} if isinstance(paused, list) else set()
-        self.paused_loaded = True
+        charge_now = self._persisted.pop(CHARGE_NOW_KEY, [])
+        self._charge_now = (
+            {c for c in charge_now if isinstance(c, str)} if isinstance(charge_now, list) else set()
+        )
 
         selected = self._persisted.pop(SELECTED_KEY, {})
         if isinstance(selected, dict):
@@ -197,6 +202,9 @@ class SmartChargingManager:
                     f"{DOMAIN}_backfill_{ev_id}",
                 )
         await self.async_update()
+        self.paused_loaded = True  # only after the first plan, so no spurious pause
+        # Not async_request_refresh: its debouncer cooldown would defer the next request
+        await self._coordinator.async_refresh()
 
     async def _async_tick(self, _now: datetime) -> None:
         await self.async_update()
@@ -363,18 +371,41 @@ class SmartChargingManager:
         return True
 
     def charging_allowed(self, charger_id: str, now: datetime | None = None) -> bool | None:
-        """True inside a planned block, False when the charger should pause, None for no opinion."""
+        """True inside a planned block, False when the charger should pause, None for no opinion.
+
+        Fail-closed: a connected charger pauses while its selected EV has no plan (waiting for
+        prices, no price source, target reached) or no EV is selected. Released (None) when the
+        Charge now override is active, the charger has no linked EV, smart charging or control
+        charger is off for the selected EV, or the car is unplugged.
+        """
+        if charger_id in self._charge_now:
+            return None
+        if not self._linked_evs(charger_id):
+            return None  # pure load balancing charger
         ev_id = self.ev_for_charger(charger_id)
-        st = self._states.get(ev_id) if ev_id else None
+        if ev_id is None:
+            return False  # every EV deselected
+        st = self._states.get(ev_id)
         if st is None or not st.smart_enabled or not st.control_enabled:
             return None
         if st.connected is False:
             return None  # unplugged: release
         if st.session_completed:
             return False  # plan completed or target reached in this plug session
-        if st.energy_needed_kwh <= ENERGY_EPSILON_KWH or st.plan is None:
-            return None  # nothing to plan (fail-open)
-        return self.in_block(ev_id, now)  # type: ignore[arg-type]
+        if st.plan is None:
+            return False  # no plan: waiting for prices, no price source or nothing to charge
+        return self.in_block(ev_id, now)
+
+    def is_charge_now(self, charger_id: str) -> bool:
+        """Whether the Charge now override is active for the charger."""
+        return charger_id in self._charge_now
+
+    async def async_charge_now(self, charger_id: str) -> None:
+        """Override smart charging pauses of the charger until it is unplugged."""
+        self._charge_now.add(charger_id)
+        self._plans_store.async_delay_save(self._plans_data, SAVE_DELAY_S)
+        self._notify()
+        await self._coordinator.async_refresh_now(charger_id)
 
     # Calculation
 
@@ -640,6 +671,8 @@ class SmartChargingManager:
             data[SESSION_KEY] = completed
         if self._paused:
             data[PAUSED_KEY] = sorted(self._paused)
+        if self._charge_now:
+            data[CHARGE_NOW_KEY] = sorted(self._charge_now)
         if self._selected:
             data[SELECTED_KEY] = dict(self._selected)
         return data
@@ -659,6 +692,10 @@ class SmartChargingManager:
         self._charger_connected[charger_id] = connected
         if previous and not connected:
             self._manual_pick.discard(charger_id)  # unplugged: auto selection is back
+        if not connected and previous is not False and charger_id in self._charge_now:
+            self._charge_now.discard(charger_id)  # unplug (or restart): override ends
+            self._plans_store.async_delay_save(self._plans_data, SAVE_DELAY_S)
+            self._notify()
         if connected and charger_id not in self._manual_pick and self._auto_select(charger_id):
             return  # the new EV starts its plug session on the next tick
         ev_id = self.ev_for_charger(charger_id)

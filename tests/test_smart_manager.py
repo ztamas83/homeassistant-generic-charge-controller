@@ -336,7 +336,7 @@ async def test_deadline_waiting_for_prices_then_planned(hass, start, freezer, pr
     await start(ready_by="01:00")
     await set_number(hass, TARGET_SOC, 20)
     assert hass.states.get(STATUS).state == "waiting_for_prices"
-    assert manager(hass).charging_allowed(next(iter(hass.data[DOMAIN]["store"].get_chargers()))) is None
+    assert manager(hass).charging_allowed(next(iter(hass.data[DOMAIN]["store"].get_chargers()))) is False
 
     prices[TOMORROW] = day_prices(3)
     await tick_to(hass, freezer, local(TODAY, 2, 15, 6))
@@ -454,14 +454,14 @@ async def test_charging_allowed_truth_table(hass, start, freezer, easee_device):
     assert m.charging_allowed(cid) is None
     await set_switch(hass, SMART, True)
 
-    await set_number(hass, TARGET_SOC, 0)  # target reached at session start: no opinion
-    assert m.charging_allowed(cid) is None
+    await set_number(hass, TARGET_SOC, 0)  # target reached at session start: no plan, paused
+    assert m.charging_allowed(cid) is False
 
 
-async def test_charging_allowed_fail_open(hass, start, easee_device):
+async def test_charging_allowed_fail_closed_without_price_source(hass, start, easee_device):
     await start(household_extra={})  # no price source
     await set_number(hass, TARGET_SOC, 20)
-    assert manager(hass).charging_allowed(easee_device.id) is None
+    assert manager(hass).charging_allowed(easee_device.id) is False
 
 
 # Plug session and SOC estimate
@@ -519,17 +519,19 @@ async def test_unplug_after_completion_then_plug_in_replans(hass, start, freezer
     tick(m, cid, dt_util.utcnow())
     assert m.charging_allowed(cid) is False
 
+    set_easee_states(hass, currents=(0, 0, 0), status="disconnected", rated_current=16)
     tick(m, cid, dt_util.utcnow(), connected=False)
     await hass.async_block_till_done()
     assert m.charging_allowed(cid) is None and m.state("ev1").plan is None
 
+    set_easee_states(hass, currents=(8, 8, 8), status="charging", rated_current=16)
     tick(m, cid, dt_util.utcnow(), connected=True)  # plug in: new session, replan
     await hass.async_block_till_done()
     assert m.state("ev1").plan is not None
     assert m.state("ev1").session_completed is False
 
 
-async def test_at_target_at_session_start_is_not_paused(hass, start, freezer, easee_device):
+async def test_at_target_at_session_start_is_paused(hass, start, freezer, easee_device):
     await start()
     cid, m = easee_device.id, manager(hass)
     await set_number(hass, TARGET_SOC, 0)
@@ -537,7 +539,7 @@ async def test_at_target_at_session_start_is_not_paused(hass, start, freezer, ea
     tick(m, cid, dt_util.utcnow(), connected=True)
     await hass.async_block_till_done()
     assert m.state("ev1").plan is None
-    assert m.charging_allowed(cid) is None
+    assert m.charging_allowed(cid) is False
     assert hass.states.get(STATUS).state == "no_charging_needed"
 
 
@@ -1033,7 +1035,7 @@ async def test_deselect_leaves_no_selected_ev(hass, start, freezer, easee_device
     assert m.state("ev1").plan is not None
     await set_switch(hass, SEL1, False)
     assert m.ev_for_charger(cid) is None
-    assert m.charging_allowed(cid) is None
+    assert m.charging_allowed(cid) is False
     assert m.state("ev1").plan is None
     assert hass.states.get(STATUS).state == "not_selected"
     assert hass.states.get(STATUS2).state == "not_selected"
@@ -1131,3 +1133,119 @@ async def test_selection_falls_back_when_selected_ev_is_gone(
     await start()  # only ev1 exists
     assert manager(hass).ev_for_charger(easee_device.id) == "ev1"
     assert hass.states.get(SEL1).state == STATE_ON
+
+
+# Charger "Charge now" override and fail-closed without a plan
+
+CHARGER_BUTTON = "button.garage_charger_load_balancing_charge_now"
+
+
+async def _waiting_for_prices(hass, start, **kwargs):
+    entry = await start(ready_by="01:00", **kwargs)  # only today's prices known
+    await set_number(hass, TARGET_SOC, 20)
+    assert hass.states.get(STATUS).state == "waiting_for_prices"
+    return entry
+
+
+async def test_charger_without_linked_evs_has_no_opinion(hass, start, easee_device):
+    await start()
+    assert manager(hass)._linked_evs("other_charger") == []
+    assert manager(hass).charging_allowed("other_charger") is None
+
+
+async def test_charge_now_releases_waiting_for_prices(hass, start, easee_device):
+    await _waiting_for_prices(hass, start)
+    m, cid = manager(hass), easee_device.id
+    assert m.charging_allowed(cid) is False
+    assert not m.is_charge_now(cid)
+
+    await m.async_charge_now(cid)
+    await hass.async_block_till_done()
+    assert m.is_charge_now(cid)
+    assert m.charging_allowed(cid) is None
+
+
+async def test_charge_now_survives_reload(hass, start, freezer, easee_device, hass_storage):
+    entry = await _waiting_for_prices(hass, start)
+    cid = easee_device.id
+    await manager(hass).async_charge_now(cid)
+    await flush_save(hass, freezer)
+    assert hass_storage[f"{DOMAIN}_plans"]["data"]["_charge_now_chargers"] == [cid]
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert manager(hass).is_charge_now(cid)  # car still plugged: kept
+    assert manager(hass).charging_allowed(cid) is None
+
+
+async def test_charge_now_cleared_by_unplug(hass, start, easee_device):
+    await start()
+    m, cid = manager(hass), easee_device.id
+    tick(m, cid, dt_util.utcnow(), connected=True)
+    await m.async_charge_now(cid)
+    tick(m, cid, dt_util.utcnow(), connected=True)
+    assert m.is_charge_now(cid)
+
+    tick(m, cid, dt_util.utcnow(), connected=False)
+    assert not m.is_charge_now(cid)
+
+
+async def test_charge_now_cleared_on_first_disconnected_tick_after_restart(
+    hass, start, freezer, easee_device, hass_storage
+):
+    entry = await start()
+    cid = easee_device.id
+    await manager(hass).async_charge_now(cid)
+    await flush_save(hass, freezer)
+    assert hass_storage[f"{DOMAIN}_plans"]["data"]["_charge_now_chargers"] == [cid]
+
+    set_easee_states(hass, currents=(0, 0, 0), status="disconnected", rated_current=16)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not manager(hass).is_charge_now(cid)
+    await flush_save(hass, freezer)
+    assert "_charge_now_chargers" not in hass_storage[f"{DOMAIN}_plans"]["data"]
+
+
+async def test_charge_now_pressed_while_unplugged_is_kept(hass, start, freezer, easee_device):
+    await start()
+    m, cid = manager(hass), easee_device.id
+    set_easee_states(hass, currents=(0, 0, 0), status="disconnected", rated_current=16)
+    await tick_to(hass, freezer, dt_util.utcnow() + timedelta(seconds=10))
+    tick(m, cid, dt_util.utcnow(), connected=False)
+
+    await m.async_charge_now(cid)
+    tick(m, cid, dt_util.utcnow(), connected=False)
+    assert m.is_charge_now(cid)  # kept until the next unplug
+
+    tick(m, cid, dt_util.utcnow(), connected=True)
+    tick(m, cid, dt_util.utcnow(), connected=False)
+    assert not m.is_charge_now(cid)
+
+
+async def test_waiting_for_prices_pauses_charger_and_button_resumes(
+    hass, start, freezer, action_calls
+):
+    await _waiting_for_prices(hass, start)
+    await lb_on(hass, freezer)
+    assert actions(action_calls) == ["pause"]
+
+    await press(hass, CHARGER_BUTTON)
+    assert actions(action_calls) == ["pause", "resume"]
+    assert manager(hass).is_charge_now(easee_device_id(hass))
+    await tick_to(hass, freezer, dt_util.utcnow() + timedelta(seconds=30))
+    reasons = hass.states.get(MODE).attributes["reasons"]
+    assert any(r.startswith("Charge now") for r in reasons)
+
+
+async def test_charger_charge_now_button_registered(hass, start, easee_device):
+    from custom_components.generic_charge_controller.unique_ids import (
+        CHARGE_NOW_BUTTON_KEY,
+        charger_unique_id,
+    )
+
+    await start()
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "button", DOMAIN, charger_unique_id(easee_device.id, CHARGE_NOW_BUTTON_KEY)
+    )
+    assert entity_id == CHARGER_BUTTON
