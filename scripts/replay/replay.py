@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from .adapter import ControllerAdapter, ControllerParams
 from .charger_model import ChargerModel, ChargerParams
 from .loader import CPHASES, LOADS, NOT_CONNECTED, Recording, StepSeries, Tick
+from .diagnose import tick_info
 from .metrics import Windows
 from .otherload import OtherLoad
 
@@ -216,6 +217,7 @@ class SimResult:
     meter: dict[str, StepSeries] = field(default_factory=lambda: {p: StepSeries() for p in LOADS})
     sends: int = 0
     trace: list = field(default_factory=list)  # (t, meter, report, targets, sent) per controller tick
+    diag: list = field(default_factory=list)  # per over-fuse second, see diagnose.py (diagnose=True)
 
 
 def closed_loop(
@@ -227,6 +229,7 @@ def closed_loop(
     sim: SimParams | None = None,
     balancer_factory=None,
     max_current: float | None = None,
+    diagnose: bool = False,
 ) -> SimResult:
     """Simulate each window: other load + charger model -> meter/Easee reports -> controller."""
     cp, sp = charger_params or ChargerParams(), sim or SimParams()
@@ -260,6 +263,7 @@ def closed_loop(
             report_at = w0
             next_meter, next_report = w0 + sp.meter_period_s, w0 + gap()
             last_tick, event = w0 - 1e9, True
+            info: dict | None = None  # controller state after the latest tick (diagnose)
             for i in range(n):
                 t = w0 + i
                 model.advance(t)
@@ -278,9 +282,17 @@ def closed_loop(
                     out = ad.step(t, dict(meter), {k: None for k in report} if stale else dict(report), maxc, charging=model.state == "charging")
                     last_tick, event = t, False
                     res.trace.append((t, dict(meter), dict(report), out.targets, out.sent))
+                    if diagnose:
+                        info = tick_info(ad, t, meter, report, out, ctrl)
                     if out.sent:
                         model.send(t, out.sent)
                         res.sends += 1
+                if diagnose and info is not None and max(meter.values()) > ctrl.fuse_a:
+                    res.diag.append({
+                        "t": t, "w0": w0, "meter": dict(meter),
+                        "other": {ph: other[ph].at(t) for ph in LOADS}, "true": dict(true),
+                        "limits": dict(model.limits), "state": model.state, "info": info,
+                    })
                 for ph in CPHASES:
                     res.charger[ph].add(t, true[ph])
                 if i % int(sp.meter_period_s) == 0 or t == w0:

@@ -178,3 +178,34 @@ def test_open_loop_matches_when_inputs_and_recorded_limits_agree():
     rec = load_rows(rows)
     res = open_loop(rec, ControllerParams(), 0, 100, warmup_s=0)
     assert res.ticks == 3 and res.matches == 3 and res.rate == 1.0
+
+
+def _diag_rec(t, meter, other, true, limits, info, w0=0.0):
+    return {"t": t, "w0": w0, "meter": meter, "other": other, "true": true, "limits": limits,
+            "state": "charging", "info": info}
+
+
+def test_diagnose_attributes_each_over_fuse_second_to_one_cause_and_counts_episodes():
+    from scripts.replay.diagnose import diagnose
+
+    ctrl, cp = ControllerParams(), ChargerParams()
+    base = {"t": 0.0, "targets": {"P1": 8, "P2": 0, "P3": 0}, "last_sent": {"P1": 8, "P2": 0, "P3": 0},
+            "used": {"L1": 9.5, "L2": 0.0, "L3": 0.0}, "hold": {"L1": False, "L2": False, "L3": False}}
+    m = {"L1": 17.0, "L2": 3.0, "L3": 3.0}
+    z = {"P1": 7.2, "P2": 0.0, "P3": 0.0}
+    lim = {"P1": 8, "P2": 0, "P3": 0}
+    o = {"L1": 9.8, "L2": 3.0, "L3": 3.0}
+    recs = [
+        _diag_rec(0.0, m, {**o, "L1": 12.0}, z, lim, {**base, "targets": {**base["targets"], "P1": 0}}),  # other_alone
+        _diag_rec(1.0, m, o, z, lim, {**base, "hold": {**base["hold"], "L1": True}}),  # hold
+        _diag_rec(2.0, m, o, z, lim, {**base, "targets": {**base["targets"], "P1": 6}}),  # send_pending
+        _diag_rec(3.0, m, o, z, lim, {**base, "last_sent": {**base["last_sent"], "P1": 6}}),  # charger_lag
+        _diag_rec(4.0, m, o, z, lim, base | {"used": {"L1": 6.0, "L2": 0.0, "L3": 0.0}}),  # estimate_low
+        _diag_rec(5.0, m, o, z, lim, base),  # other
+        _diag_rec(20.0, m, o, z, lim, base),  # second episode
+    ]
+    d = diagnose(recs, ctrl, cp)
+    assert d.seconds == {"other_alone": 1, "hold": 1, "send_pending": 1, "charger_lag": 1,
+                         "estimate_low": 1, "other": 2}
+    assert d.total == sum(d.seconds.values()) == 7
+    assert [(e["dur"], e["peak"]) for e in d.episodes] == [(6, 17.0), (1, 17.0)]
