@@ -205,7 +205,11 @@ Plan (each item verified with the replay harness before deploy):
 1. Replay harness (`scripts/`): feeds a recorder export (meter L1-L3, Easee per-phase current, status) through the balancer and a simple charger model; reports stops/hour, mean charging current, minutes above fuse. Done when it reproduces ~20 stops/hour for the 2026-12-01 night.
 2. Robust other-load estimate: per phase, median of computed other load over the last 30 s. Only a raw meter value above the fuse cuts immediately (plus the existing overload detector).
 3. Hysteresis at the minimum: start a phase only after headroom >= 6 A for 60 s; stop only after headroom < 6 A for 60 s or on overload. Ramp-up applies above the minimum only. (Accepted: up to ~1 A over fuse for <= 60 s.)
-4. Phase-consistent limits per session, no symmetric default (EVs differ): detect the phases the car draws on from the charger's per-phase current; send the same limit (min target over those phases) to all used phases, all-or-nothing, so the Easee never switches phase mode mid-session. Until detected (session start), use the min over all phases. Open: how the Easee treats limits on phases a 1-phase car does not use; verify with a 1-phase session before choosing 0 vs same value.
+4. Explicit phase mode with dwell time, instead of independent per-phase limits. Modes: 3-phase (same limit on all phases = min target), 1-phase (target on the phase with the most headroom, 0 on the others), paused. A 3-phase EV may fall back to 1-phase when phases are loaded.
+   - Choose the mode that gives the most power: 3-phase power = 3 x min target, 1-phase = max target; a mode needs >= 6 A on its phase(s). Switch only when the other mode is better by a margin and has been for 60 s; overload forces a switch at once.
+   - Minimum dwell time per mode (e.g. 10 min, setting), since every switch is a stop/restart on the Easee.
+   - Observed draw corrects the comparison: if a 3-phase limit yields current on one phase only (1-phase EV), treat the session as 1-phase.
+   - Data point: Hyundai drew ~6.2 A on 3 phases (~4.3 kW) vs 7 A on 1 phase (~1.6 kW), so 3-phase is preferred whenever all phases allow 6 A.
 5. Sample collector tolerates dips < 60 s (pause the batch instead of discarding it).
 6. Verify: replay before/after, unit tests, deploy, check one night (stops/hour, mean power, hourly learning profile).
 
