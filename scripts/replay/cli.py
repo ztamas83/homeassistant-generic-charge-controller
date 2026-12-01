@@ -1,0 +1,72 @@
+"""python -m scripts.replay DATA.csv [--from ISO --to ISO] [--open-loop] [--closed-loop]"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from .adapter import ControllerParams
+from .charger_model import ChargerParams
+from .loader import load_csv
+from .metrics import compute_metrics
+from .otherload import derive_other_load
+from .replay import SimParams, closed_loop, open_loop, session_windows
+
+TZ = ZoneInfo("Europe/Stockholm")
+
+
+def parse_time(s: str) -> float:
+    d = datetime.fromisoformat(s)
+    return (d if d.tzinfo else d.replace(tzinfo=TZ)).timestamp()
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m scripts.replay")
+    ap.add_argument("data")
+    ap.add_argument("--from", dest="t_from", help="ISO time (naive = Europe/Stockholm)")
+    ap.add_argument("--to", dest="t_to")
+    ap.add_argument("--open-loop", action="store_true")
+    ap.add_argument("--closed-loop", action="store_true")
+    ap.add_argument("--seed", type=int, default=1, help="random seed of the simulation")
+    args = ap.parse_args(argv)
+    if not (args.open_loop or args.closed_loop):
+        args.open_loop = args.closed_loop = True
+
+    rec = load_csv(args.data)
+    t0 = parse_time(args.t_from) if args.t_from else rec.start
+    t1 = parse_time(args.t_to) if args.t_to else rec.end
+    ctrl = ControllerParams()
+    wins = session_windows(rec, t0, t1)
+    hours = sum(b - a for a, b in wins) / 3600
+    print(f"Period {datetime.fromtimestamp(t0, TZ):%Y-%m-%d %H:%M} to {datetime.fromtimestamp(t1, TZ):%Y-%m-%d %H:%M}"
+          f" local, {len(wins)} session windows, {hours:.2f} h")
+
+    cols: dict[str, object] = {
+        "recording": compute_metrics(wins, rec.status, rec.charger, rec.meter, ctrl.fuse_a)
+    }
+    if args.closed_loop:
+        other = derive_other_load(rec, ctrl.phase_map)
+        sim = closed_loop(rec, other, wins, ctrl, ChargerParams(seed=args.seed), SimParams(seed=args.seed))
+        cols["closed-loop"] = compute_metrics(
+            wins, sim.status, sim.charger, sim.meter, ctrl.fuse_a, charger_hold_s=5, meter_hold_s=15
+        )
+    rows = [
+        ("stops", lambda m: f"{m.stops}"),
+        ("stops/hour", lambda m: f"{m.stops_per_hour:.1f}"),
+        ("mean A P1", lambda m: f"{m.mean_a['P1']:.2f}"),
+        ("mean A P2", lambda m: f"{m.mean_a['P2']:.2f}"),
+        ("mean A P3", lambda m: f"{m.mean_a['P3']:.2f}"),
+        ("mean kW", lambda m: f"{m.mean_kw:.2f}"),
+        (f"min > {ctrl.fuse_a:g} A", lambda m: f"{m.min_over_fuse:.1f}"),
+        (f"min > {ctrl.fuse_a + 1:g} A", lambda m: f"{m.min_over_fuse1:.1f}"),
+    ]
+    print(f"{'':14}" + "".join(f"{k:>14}" for k in cols))
+    for name, f in rows:
+        print(f"{name:14}" + "".join(f"{f(m):>14}" for m in cols.values()))
+    if args.open_loop:
+        for label, flag in (("recorded unknown-reasons", True), ("age-based staleness", False)):
+            r = open_loop(rec, ctrl, t0, t1, use_recorded_staleness=flag)
+            print(f"open-loop match ({label}): {r.rate:.1%} of {r.ticks} ticks "
+                  f"(within 1 A per phase: {r.near_rate:.1%})")
+    return 0

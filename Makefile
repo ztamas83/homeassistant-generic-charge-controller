@@ -5,6 +5,7 @@
 #   make deploy            - Deploy to Home Assistant via SSH
 #   make restart-ha        - Check the configuration and restart Home Assistant Core via SSH
 #   make release BUMP=patch - Bump (patch|minor|major, BETA=1 for a pre-release), commit, tag and push
+#   make replay DATA=export.csv - Replay a recorder export through the load balancer (scripts/replay)
 #   make clean             - Remove temporary files
 #
 # Configuration (loaded from .env if present):
@@ -30,7 +31,7 @@ ifdef SSH_KEY
 endif
 SSH_CMD = ssh $(SSH_OPTS)
 
-.PHONY: all build deploy restart-ha release clean test help
+.PHONY: all build deploy restart-ha release clean test replay help
 
 all: help
 
@@ -42,6 +43,7 @@ help:
 	@echo "  release           - Release BUMP=patch|minor|major [BETA=1]: bump manifest, commit, tag, push"
 	@echo "  clean             - Remove temporary files (local __pycache__)"
 	@echo "  test              - Run tests with pytest"
+	@echo "  replay            - Replay a recorder export: DATA=file.csv [ARGS='--from ISO --to ISO']"
 	@echo "  help              - Show this help message"
 
 build:
@@ -83,3 +85,7 @@ clean:
 test:
 	@echo "==> Running tests"
 	@if [ -f .venv/bin/pytest ]; then .venv/bin/pytest tests/; else pytest tests/; fi
+
+replay:
+	@test -n "$(DATA)" || { echo "Usage: make replay DATA=export.csv [ARGS='--from ISO --to ISO']"; exit 1; }
+	@if [ -f .venv/bin/python ]; then .venv/bin/python -m scripts.replay "$(DATA)" $(ARGS); else python -m scripts.replay "$(DATA)" $(ARGS); fi
