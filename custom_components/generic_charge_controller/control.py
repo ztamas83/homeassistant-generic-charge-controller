@@ -54,6 +54,25 @@ class OverloadDetector:
         return False, remaining
 
 
+def cap_at_sent(
+    currents: dict[str, float | None], last_sent: dict[str, int] | None
+) -> dict[str, float | None]:
+    """Cap the reported charger currents at the limits last sent, per charger phase.
+
+    The car cannot draw more than the limit, so a reported current above it is old
+    (reports lag behind the meter). Subtracting less from the meter makes the other
+    load higher, which is the safe direction. Unknown currents stay unknown.
+    """
+    if not last_sent:
+        return dict(currents)
+    return {
+        phase: current
+        if current is None or phase not in last_sent
+        else min(current, float(last_sent[phase]))
+        for phase, current in currents.items()
+    }
+
+
 class LimitSender:
     """Sends limits to one charger, at most once per update interval.
 
@@ -61,6 +80,8 @@ class LimitSender:
     - After that, changed limits are sent when the update interval has passed
       since the last send.
     - A sustained overload sends lower limits at once, regardless of the interval.
+    - So does a household phase above fuse - safety margin (above_fuse), when the
+      new limits are lower than the last sent on any phase.
     - Unchanged limits are resent after the reconcile interval, so changes made
       outside the integration are corrected.
     - Right after start, fail-safe limits are held back for a grace period while
@@ -85,6 +106,7 @@ class LimitSender:
         failsafe: bool,
         overload: bool,
         now: datetime,
+        above_fuse: bool = False,
     ) -> tuple[bool, str | None]:
         if self.last_sent is None or self.last_sent_at is None:
             in_grace = now - self._started_at < timedelta(seconds=CONTROL_STARTUP_GRACE_S)
@@ -93,7 +115,7 @@ class LimitSender:
             return True, None
 
         since_last = now - self.last_sent_at
-        if overload and any(limits[p] < self.last_sent[p] for p in limits):
+        if (overload or above_fuse) and any(limits[p] < self.last_sent[p] for p in limits):
             return True, None
         if limits == self.last_sent:
             return since_last >= timedelta(seconds=CONTROL_RECONCILE_INTERVAL_S), None
@@ -115,19 +137,20 @@ class LimitSender:
         failsafe: bool,
         overload: bool,
         now: datetime,
+        above_fuse: bool = False,
     ) -> tuple[bool, list[str]]:
         """Send limits when due.
 
         Returns whether limits are still waiting to be sent, and reasons for
         limits that were not sent.
         """
-        send, reason = self._should_send(limits, failsafe, overload, now)
+        send, reason = self._should_send(limits, failsafe, overload, now, above_fuse)
         if not send:
             return reason is not None, [reason] if reason else []
 
         # Lower limits above the fuse go out before the update interval has passed
         at_once = (
-            overload
+            (overload or above_fuse)
             and self.last_sent is not None
             and self.last_sent_at is not None
             and now - self.last_sent_at < self._update_interval
@@ -139,15 +162,17 @@ class LimitSender:
             _LOGGER.warning("%s: sending limits %s failed: %s", self._label(), limits, err)
             return True, [f"Sending limits failed: {err}"]
 
+        cause = "overload" if overload else "above fuse - margin" if above_fuse else ""
         if at_once:
             _LOGGER.warning(
-                "%s: lower limits sent at once, household above fuse limits=%s previous=%s",
+                "%s: lower limits sent at once, household %s limits=%s previous=%s",
                 self._label(),
+                cause,
                 limits,
                 self.last_sent,
             )
 
-        _LOGGER.debug("Sent limits %s%s", limits, " (overload)" if overload else "")
+        _LOGGER.debug("Sent limits %s%s", limits, f" ({cause})" if cause else "")
         self.last_sent = dict(limits)
         self.last_sent_at = now
         return False, []

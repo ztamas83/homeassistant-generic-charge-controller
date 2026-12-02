@@ -264,16 +264,44 @@ def test_hourly_window_confidence_uses_sample_std():
     assert m.confidence == pytest.approx(1 - m.std_kw / 6.0, abs=1e-6)
 
 
-def test_hourly_window_pruning():
+def test_hourly_gap_keeps_old_buckets():
     m = HourlyRateModel()
     m.update(4.0, at=at(0, 2))
-    m.update(8.0, at=at(6, 2))
+    m.update(8.0, at=at(30, 2))
     assert m.n_samples == 2
-    m.update(10.0, at=at(8, 2))  # day 0 is now older than 7 days
-    assert m.n_samples == 2
-    assert m.predict_power_kw(None) == pytest.approx(9.0)
+    assert m.predict_power_kw(None) == pytest.approx(6.0)
     # no charging for a long time: nothing is dropped without a new update
-    assert m.predict_power_kw(None, at(100, 2)) == pytest.approx(9.0)
+    assert m.predict_power_kw(None, at(300, 2)) == pytest.approx(6.0)
+
+
+def test_hourly_max_buckets_keeps_newest():
+    m = HourlyRateModel()
+    n = HourlyRateModel.MAX_BUCKETS + 10
+    for i in range(n):
+        m.update(float(i), at=T0 + timedelta(hours=i))
+    assert len(m._buckets) == HourlyRateModel.MAX_BUCKETS
+    newest = sorted(m._buckets)[-1]
+    assert min(m._buckets) == newest - (HourlyRateModel.MAX_BUCKETS - 1) * 3600
+    assert m._buckets[min(m._buckets)][0] == 10.0
+
+
+def test_hourly_max_age_drops_old_buckets():
+    m = HourlyRateModel()
+    m.update(4.0, at=at(0, 2))
+    m.update(8.0, at=at(HourlyRateModel.MAX_AGE_DAYS - 1, 2))
+    assert len(m._buckets) == 2
+    m.update(10.0, at=at(HourlyRateModel.MAX_AGE_DAYS + 1, 2))
+    assert len(m._buckets) == 2
+    assert m.predict_power_kw(None) == pytest.approx(9.0)
+
+
+def test_hourly_loads_stored_model_unchanged():
+    d = {"type": "hourly", "version": 2, "buckets": {"3600": [8.0, 2.0], "7200": [9.0, 1.0, 81.0]}}
+    m = model_from_dict(d)
+    assert isinstance(m, HourlyRateModel)
+    assert len(m._buckets) == 2
+    assert m._buckets[3600][:2] == [8.0, 2.0]
+    assert m._buckets[7200] == [9.0, 1.0, 81.0]
 
 
 def test_hourly_update_without_at_and_weight():
