@@ -87,3 +87,22 @@ async def test_currency_from_config_entry(hass):
 
 async def test_currency_none_when_entry_missing(hass):
     assert NordPoolPriceProvider(hass, "missing", "SE3").currency is None
+
+
+async def test_log_new_day_of_prices(hass, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, "custom_components.generic_charge_controller")
+    calls: list[str] = []
+    data = {"2026-01-01": day("2026-01-01", 100.0)}
+    register(hass, data, calls)
+    p = NordPoolPriceProvider(hass, "eid", "SE3")
+    await p.async_get_slots(NOW)
+    data["2026-01-02"] = day("2026-01-02", 200.0)
+    await p.async_get_slots(NOW)
+    await p.async_get_slots(NOW)
+
+    lines = [r.getMessage() for r in caplog.records if "New prices available" in r.getMessage()]
+    assert len(lines) == 2
+    assert "area=SE3 date=2026-01-01" in lines[0]
+    assert "area=SE3 date=2026-01-02" in lines[1]

@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 
 from homeassistant.const import CONF_CURRENCY
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from .models import PriceSlot
@@ -38,6 +38,7 @@ class NordPoolPriceProvider(PriceProvider):
         self._area = area
         self._cache: dict[date, list[PriceSlot]] = {}
         self._today: date | None = None
+        self._failed: set[date] = set()  # days whose fetch failure was already logged
 
     @property
     def currency(self) -> str | None:
@@ -62,6 +63,16 @@ class NordPoolPriceProvider(PriceProvider):
             )
         except HomeAssistantError as err:  # includes ServiceValidationError
             _LOGGER.debug("Nord Pool fetch for %s failed: %s", day, err)
+            # Not published yet (validation error) is normal; other failures warn once per day
+            if not isinstance(err, ServiceValidationError) and day not in self._failed:
+                self._failed.add(day)
+                _LOGGER.warning(
+                    "Nord Pool price fetch failed entry=%s area=%s date=%s error=%s",
+                    self._entry,
+                    self._area,
+                    day,
+                    err,
+                )
             return []
         slots: list[PriceSlot] = []
         for item in (resp or {}).get(self._area, []):
@@ -88,6 +99,14 @@ class NordPoolPriceProvider(PriceProvider):
                 slots = await self._fetch(day)
                 if slots:
                     self._cache[day] = slots
+                    self._failed.discard(day)
+                    _LOGGER.info(
+                        "New prices available entry=%s area=%s date=%s slots=%s",
+                        self._entry,
+                        self._area,
+                        day,
+                        len(slots),
+                    )
         return sorted(
             (s for slots in self._cache.values() for s in slots),
             key=lambda s: s.start,

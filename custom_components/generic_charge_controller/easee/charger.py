@@ -94,6 +94,11 @@ class EaseeCharger(AbstractCharger):
         state = self.hass.states.get(entity_id) if entity_id else None
         return state is not None and state.state not in NOT_CONNECTED_STATES
 
+    def status(self) -> str | None:
+        entity_id = self._entity_id(S_NAME_STATUS)
+        state = self.hass.states.get(entity_id) if entity_id else None
+        return state.state if state is not None else None
+
     def max_current(self) -> float | None:
         """Rated current of the charger's circuit."""
         entity_id = self._entity_id(S_NAME_STATUS)

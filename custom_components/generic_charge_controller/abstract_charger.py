@@ -24,6 +24,10 @@ class AbstractCharger(abc.ABC):
     def is_connected(self) -> bool:
         """True while a car is connected, whether charging or not."""
 
+    def status(self) -> str | None:
+        """Charger specific status text for logging, None if unknown."""
+        return None
+
     @abc.abstractmethod
     def max_current(self) -> float | None:
         """Highest current per phase the charger may be set to, None if unknown."""
